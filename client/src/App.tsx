@@ -18,6 +18,9 @@ import Inventory from './pages/Inventory';
 import Events from './pages/Events';
 import Notifications from './pages/Notifications';
 import Vouchers from './pages/Vouchers';
+import Quotas from './pages/Quotas';
+import IPAM from './pages/IPAM';
+import Announcements from './pages/Announcements';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -83,6 +86,9 @@ export default function App() {
       case 'events': return <Events />;
       case 'notifications': return <Notifications />;
       case 'vouchers': return <Vouchers />;
+      case 'quotas': return <Quotas />;
+      case 'ipam': return <IPAM />;
+      case 'announcements': return <Announcements />;
       case 'settings': return <Settings user={user} />;
       default: return <Dashboard navigate={navigate} />;
     }

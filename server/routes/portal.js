@@ -4,6 +4,7 @@ import { db, now, nextNumber, getSettings, audit } from '../db.js';
 import { portalRequired, signPortalToken } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, enumVal, moneyVal, paginate } from '../lib/http.js';
 import { decorateInvoice, recordPayment } from '../services/billing.js';
+import { getQuotaRows, currentPeriod } from '../services/quotas.js';
 
 export const portalRouter = Router();
 
@@ -168,4 +169,12 @@ portalRouter.get('/status', asyncHandler((req, res) => {
     WHERE e.status IN ('scheduled','active') AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
     ORDER BY e.starts_at DESC LIMIT 20`).all(sub.nas_id, sub.city || '');
   res.json({ data: rows });
+}));
+
+portalRouter.get('/quota', asyncHandler((req, res) => {
+  const period = currentPeriod();
+  const row = getQuotaRows({ period }).rows.find((r) => r.id === mySub(req)) || null;
+  const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? ORDER BY id DESC LIMIT 10')
+    .all(mySub(req));
+  res.json({ period, quota: row, alerts, throttle_mbps: Number(getSettings().fup_throttle_mbps) || 2 });
 }));

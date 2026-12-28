@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
-  Activity, BarChart3, Bell, Boxes, CreditCard, FileText, LayoutDashboard, LogOut, Menu, Moon,
-  Radio, Settings, Sun, Ticket, Users, Wifi, X, Zap,
+  Activity, BarChart3, Bell, Boxes, CreditCard, FileText, Gauge, LayoutDashboard, LogOut, Megaphone,
+  Menu, Moon, Network, Radio, Settings, Sun, Ticket, Users, Wifi, X, Zap,
 } from 'lucide-react';
 import type { User } from '../types';
 
@@ -16,6 +16,7 @@ const NAV = [
     { id: 'inventory', label: 'Inventory & CPE', icon: Boxes },
     { id: 'tickets', label: 'Support Tickets', icon: Ticket },
     { id: 'portal', label: 'Customer Portal', icon: Users },
+    { id: 'announcements', label: 'Broadcasts', icon: Megaphone },
   ]},
   { section: 'Finance', items: [
     { id: 'invoices', label: 'Invoices', icon: FileText },
@@ -29,6 +30,8 @@ const NAV = [
     { id: 'radius', label: 'RADIUS Config', icon: Settings },
     { id: 'events', label: 'Status & Maintenance', icon: Activity },
     { id: 'vouchers', label: 'Hotspot Vouchers', icon: Ticket },
+    { id: 'quotas', label: 'Usage Quotas (FUP)', icon: Gauge },
+    { id: 'ipam', label: 'IP Address Management', icon: Network },
   ]},
   { section: 'Administration', items: [
     { id: 'settings', label: 'Settings & Staff', icon: Settings },
@@ -51,6 +54,9 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   events: { title: 'Status & Maintenance', sub: 'Outages, incidents and scheduled network work' },
   notifications: { title: 'Collections & Alerts', sub: 'Automated dunning rules and customer notifications' },
   vouchers: { title: 'Hotspot Vouchers', sub: 'Time-limited RADIUS access codes' },
+  quotas: { title: 'Usage Quotas (FUP)', sub: 'Monthly data caps, warnings and RADIUS throttling' },
+  ipam: { title: 'IP Address Management', sub: 'Subnet pools, allocations and Framed-IP assignments' },
+  announcements: { title: 'Bulk Announcements', sub: 'Targeted customer broadcasts' },
   portal: { title: 'Customer Portal', sub: 'Subscriber self-service center' },
   settings: { title: 'Settings & Staff', sub: 'Organization, RADIUS server, users and backups' },
 };

@@ -22,6 +22,9 @@ import { inventoryRouter } from './routes/inventory.js';
 import { eventsRouter, publicStatusRouter } from './routes/events.js';
 import { dunningRouter } from './routes/dunning.js';
 import { vouchersRouter } from './routes/vouchers.js';
+import { quotasRouter } from './routes/quotas.js';
+import { ipamRouter } from './routes/ipam.js';
+import { announcementsRouter } from './routes/announcements.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
@@ -55,6 +58,9 @@ export function createApp(radiusEvents = []) {
   app.use('/api/inventory', inventoryRouter);
   app.use('/api', dunningRouter);
   app.use('/api/vouchers', vouchersRouter);
+  app.use('/api/quotas', quotasRouter);
+  app.use('/api/ipam', ipamRouter);
+  app.use('/api/announcements', announcementsRouter);
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
 

@@ -89,7 +89,8 @@ function safeJson(s) {
 // Backup & restore
 const TABLES = ['settings', 'users', 'plans', 'nas_devices', 'subscribers', 'radius_sessions',
   'invoices', 'invoice_items', 'payments', 'tickets', 'ticket_comments', 'audit_logs',
-  'inventory_items', 'asset_assignments', 'network_events', 'notifications', 'vouchers'];
+  'inventory_items', 'asset_assignments', 'network_events', 'notifications', 'vouchers',
+  'quota_alerts', 'quota_overrides', 'ip_pools', 'ip_allocations', 'announcements'];
 
 settingsRouter.get('/backup', adminOnly, asyncHandler((req, res) => {
   const backup = { version: 1, exported_at: now(), tables: {} };

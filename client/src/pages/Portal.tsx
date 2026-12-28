@@ -23,6 +23,7 @@ export default function Portal({ onExit }: { onExit: () => void }) {
   const [tickets, setTickets] = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [notices, setNotices] = useState<any[]>([]);
+  const [quotaInfo, setQuotaInfo] = useState<any>(null);
   const [payInv, setPayInv] = useState<any | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('card');
@@ -35,7 +36,7 @@ export default function Portal({ onExit }: { onExit: () => void }) {
   const loadAll = useCallback(async () => {
     if (!getPortalToken()) return;
     try {
-      const [m, inv, pay, sess, tkt, notes, status] = await Promise.all([
+      const [m, inv, pay, sess, tkt, notes, status, quota] = await Promise.all([
         portalApi<Me>('/me'),
         portalApi<any>('/invoices?limit=100'),
         portalApi<any>('/payments?limit=100'),
@@ -43,9 +44,10 @@ export default function Portal({ onExit }: { onExit: () => void }) {
         portalApi<any>('/tickets'),
         portalApi<any>('/notifications'),
         portalApi<any>('/status'),
+        portalApi<any>('/quota'),
       ]);
       setMe(m); setInvoices(inv.data); setPayments(pay.data); setSessions(sess.data);
-      setTickets(tkt.data); setNotifications(notes.data); setNotices(status.data);
+      setTickets(tkt.data); setNotifications(notes.data); setNotices(status.data); setQuotaInfo(quota);
     } catch (e: any) {
       if (e.status === 401) { setToken(null); setMe(null); toast('Session expired', 'error'); }
     }
@@ -254,9 +256,30 @@ export default function Portal({ onExit }: { onExit: () => void }) {
         </table></div>
       </div>}
 
-      {tab === 'usage' && <div className="card"><div className="card-header"><div className="card-title">Connection & Usage History</div><div className="spacer" />
-        <span className="badge badge-info">{sessions.filter((x) => x.status === 'active').length} active</span></div>
-        <div className="table-wrap"><table>
+      {tab === 'usage' && <div className="stack">
+        <div className="card"><div className="card-header"><div className="card-title">Monthly Data Allowance · {quotaInfo?.period || ''}</div>
+          <div className="spacer" />{quotaInfo?.quota && <Badge value={quotaInfo.quota.state === 'ok' ? 'active' : quotaInfo.quota.state === 'warning' ? 'pending' : 'overdue'}
+            label={quotaInfo.quota.throttled ? 'Speed Limited' : quotaInfo.quota.state === 'warning' ? 'Approaching Cap' : quotaInfo.quota.state === 'exceeded' ? 'Cap Reached' : 'Normal'} />}</div>
+          <div className="card-body">
+            {quotaInfo?.quota ? <>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <div><span className="kpi-value" style={{ fontSize: 24 }}>{quotaInfo.quota.used_gb} GB</span>
+                  <span className="cell-sub"> of {quotaInfo.quota.cap_gb > 0 ? `${quotaInfo.quota.cap_gb} GB` : 'Unlimited'} used</span></div>
+                <span className="cell-sub">↓ {quotaInfo.quota.down_gb} GB · ↑ {quotaInfo.quota.up_gb} GB</span>
+              </div>
+              {quotaInfo.quota.cap_gb > 0 && <div style={{ height: 9, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+                <div style={{ width: `${Math.min(100, quotaInfo.quota.pct)}%`, height: '100%', borderRadius: 99,
+                  background: quotaInfo.quota.state === 'exceeded' ? 'var(--danger)' : quotaInfo.quota.state === 'warning' ? 'var(--warning)' : 'var(--primary)' }} />
+              </div>}
+              {quotaInfo.quota.throttled && <p className="hint" style={{ marginTop: 10 }}>
+                Your fair usage cap has been reached, so speeds are temporarily reduced to {quotaInfo.throttle_mbps} Mbps until the next billing cycle.
+              </p>}
+            </> : <Empty text="Usage quota data is not available yet" />}
+          </div>
+        </div>
+        <div className="card"><div className="card-header"><div className="card-title">Connection & Usage History</div><div className="spacer" />
+          <span className="badge badge-info">{sessions.filter((x) => x.status === 'active').length} active</span></div>
+          <div className="table-wrap"><table>
           <thead><tr><th>Session</th><th>NAS</th><th>Started</th><th>Duration</th><th className="text-right">Download</th><th className="text-right">Upload</th><th>Status</th></tr></thead>
           <tbody>{sessions.map((r) => <tr key={r.id}>
             <td className="mono cell-sub">{r.session_id}</td><td>{r.nas_short_name || '—'}</td>
@@ -265,7 +288,8 @@ export default function Portal({ onExit }: { onExit: () => void }) {
             <td><Badge value={r.status} /></td>
           </tr>)}
           {!sessions.length && <tr><td colSpan={7}><Empty text="No sessions recorded yet" /></td></tr>}</tbody>
-        </table></div>
+          </table></div>
+        </div>
       </div>}
 
       {tab === 'support' && <>

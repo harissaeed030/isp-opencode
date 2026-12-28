@@ -6,7 +6,7 @@ import { Badge, Empty, Field, Modal, useToast } from '../components/ui';
 
 type Detail = {
   subscriber: Subscriber; invoices: Invoice[]; payments: Payment[]; sessions: Session[]; tickets: Ticket[];
-  assets?: any[]; notifications?: any[];
+  assets?: any[]; notifications?: any[]; quota?: any; ip_allocation?: any;
 };
 
 export default function SubscriberDetail({ id, navigate }: { id: number; navigate: (r: string) => void }) {
@@ -85,8 +85,12 @@ export default function SubscriberDetail({ id, navigate }: { id: number; navigat
         <KeyValue label="Speed" value={s.download_mbps ? `${s.download_mbps} / ${s.upload_mbps} Mbps` : '—'} />
         <KeyValue label="Connection" value={titleCase(s.connection_type)} />
         <KeyValue label="Access Node" value={s.nas_name || '—'} />
-        <KeyValue label="Static IP" value={s.static_ip || 'Dynamic'} />
+        <KeyValue label="Framed / Static IP" value={(s as any).framed_ip || s.static_ip || 'Dynamic'} />
+        <KeyValue label="IP Pool" value={data.ip_allocation?.pool_name || '—'} />
         <KeyValue label="VLAN" value={s.vlan_id ? String(s.vlan_id) : '—'} />
+        {data.quota && <KeyValue label={`Data (${data.quota.pct}% of ${data.quota.cap_gb || '∞'} GB)`}
+          value={<><span className="mono">{data.quota.used_gb} GB</span> <Badge value={data.quota.state === 'ok' ? 'active' : data.quota.state === 'warning' ? 'pending' : 'overdue'}
+            label={data.quota.throttled ? 'Throttled' : titleCase(data.quota.state)} /></>} />}
       </div></div>
       <div className="card"><div className="card-header"><div className="card-title">PPPoE Credentials</div></div><div className="card-body">
         <KeyValue label="Username" value={<span className="mono">{s.pppoe_username}</span>} />

@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { db, now, audit, uid } from '../db.js';
+import { db, now, audit, uid, getSettings } from '../db.js';
 import { authRequired, requireRoles } from '../auth.js';
 import {
   asyncHandler, buildWhere, fail, paginate, strVal, intVal, enumVal, boolVal, csvResponse,
 } from '../lib/http.js';
 import { recomputeSubscriberBalance } from '../services/billing.js';
+import { createNotification } from '../services/notifications.js';
+import { getQuotaRows, currentPeriod } from '../services/quotas.js';
+import { getSubscriberIp } from '../services/ipam.js';
 
 export const subscribersRouter = Router();
 subscribersRouter.use(authRequired);
@@ -69,7 +72,12 @@ subscribersRouter.get('/:id', asyncHandler((req, res) => {
   const assets = db.prepare(`SELECT a.*, i.sku, i.name AS item_name, i.category FROM asset_assignments a
     JOIN inventory_items i ON i.id = a.item_id WHERE a.subscriber_id = ? ORDER BY a.id DESC`).all(id);
   const notifications = db.prepare('SELECT * FROM notifications WHERE subscriber_id = ? ORDER BY id DESC LIMIT 20').all(id);
-  res.json({ subscriber: sub, invoices, payments, sessions, tickets, assets, notifications });
+  const period = currentPeriod();
+  const quota = getQuotaRows({ period, search: sub.account_no }).rows.find((r) => r.id === id) || null;
+  const ipAllocation = db.prepare(`SELECT a.*, p.name AS pool_name FROM ip_allocations a
+    JOIN ip_pools p ON p.id = a.pool_id WHERE a.subscriber_id = ? AND a.status = 'allocated' LIMIT 1`).get(id) || null;
+  res.json({ subscriber: { ...sub, framed_ip: getSubscriberIp(id) }, invoices, payments,
+    sessions, tickets, assets, notifications, quota, ip_allocation: ipAllocation });
 }));
 
 function parseSubscriberBody(body, existing = null) {
@@ -114,6 +122,12 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
       v.pppoe_username, v.pppoe_password, v.static_ip, v.mac_address, v.nas_id, v.connection_type,
       v.billing_day, ts.slice(0, 10), v.expires_at, v.notes, ts, ts);
   const id = Number(r.lastInsertRowid);
+  createNotification({
+    subscriberId: id,
+    template: 'welcome',
+    subject: `Welcome to ${getSettings().org_name || 'ISP Suite'}!`,
+    body: `Hello ${v.full_name}, your account ${accountNo} is ready. PPPoE username: ${v.pppoe_username}. You can view invoices, usage and support tickets in the customer portal.`,
+  });
   audit(req.user.id, 'subscriber.create', 'subscriber', id, { account_no: accountNo }, req.ip);
   res.status(201).json({ subscriber: getSubscriber(id) });
 }));

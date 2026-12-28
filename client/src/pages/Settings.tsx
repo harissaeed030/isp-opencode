@@ -104,6 +104,14 @@ export default function Settings({ user }: { user: User }) {
           <Field label="Reminder After (days overdue)"><input disabled={!isAdmin} type="number" min="0" value={settings.dunning_reminder_days || '7'} onChange={(e) => setS('dunning_reminder_days', e.target.value)} /></Field>
           <Field label="Auto-Suspend After (days overdue)"><input disabled={!isAdmin} type="number" min="1" value={settings.dunning_suspend_days || '45'} onChange={(e) => setS('dunning_suspend_days', e.target.value)} /></Field>
         </div>
+        <div className="card-title" style={{ margin: '18px 0 10px' }}>Fair Usage Policy (FUP)</div>
+        <div className="form-grid">
+          <Field label="Enable FUP Throttling"><select disabled={!isAdmin} value={settings.fup_enabled || 'true'} onChange={(e) => setS('fup_enabled', e.target.value)}>
+            <option value="true">Enabled</option><option value="false">Disabled</option>
+          </select></Field>
+          <Field label="Warning Threshold (%)"><input disabled={!isAdmin} type="number" min="1" max="100" value={settings.fup_warning_pct || '80'} onChange={(e) => setS('fup_warning_pct', e.target.value)} /></Field>
+          <Field label="Throttled Speed (Mbps)"><input disabled={!isAdmin} type="number" min="1" max="1000" value={settings.fup_throttle_mbps || '2'} onChange={(e) => setS('fup_throttle_mbps', e.target.value)} /></Field>
+        </div>
         {isAdmin && <button className="btn btn-primary" onClick={saveSettings}><Save size={15} /> Save Portal Settings</button>}
       </div></div>
       <div className="card" style={{ alignSelf: 'start' }}><div className="card-header"><div className="card-title">Quick Links</div></div><div className="card-body stack">

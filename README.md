@@ -37,7 +37,7 @@ Additional demo accounts:
 
 ```bash
 corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
-corepack pnpm test      # 14 integration tests (API, RBAC, billing, portal, inventory, vouchers, RADIUS)
+corepack pnpm test      # 18 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS)
 corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
 corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
 ```
@@ -116,10 +116,26 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 - Vouchers authenticate directly against the built-in RADIUS server (username = password = voucher code), returning `Filter-Id` and `Session-Timeout` and consuming one use per authentication.
 - Live RADIUS event feed (`GET /api/network/radius/events`) auto-refreshes on the RADIUS Config page with Accept/Reject/Accounting/CoA events.
 
-### 12. Administration
-- Organization branding, currency, tax, invoicing, portal, dunning and RADIUS settings.
+### 12. Usage Quotas / Fair Usage Policy (FUP)
+- Monthly data caps on service plans (e.g. 100 / 250 / 500 / 1000 GB, or unlimited for business tiers) aggregated from RADIUS accounting octets.
+- Configurable warning threshold (`fup_warning_pct`), throttle speed (`fup_throttle_mbps`) and master toggle (`fup_enabled`) under **Settings → Portal & Automation**.
+- `POST /api/quotas/evaluate` (with `apply: false` preview) generates `quota_warning` / `quota_exceeded` notifications and in-app alerts without duplicating actions.
+- Per-subscriber quota overrides (custom cap, forced throttle, reason); capped accounts receive a downgraded `Filter-Id` and `Reply-Message` on RADIUS Access-Accept.
+- Usage meter also shown in the customer portal and subscriber detail; CSV export available.
+
+### 13. IP Address Management (IPAM)
+- Create IPv4 CIDR pools (`/8`–`/30`, up to 1024 host addresses) with gateway, VLAN, area and NAS mapping; overlapping subnets are rejected.
+- All usable host addresses are generated automatically; allocate the next free IP or a specific address to a subscriber (or reserve it), reassign with `reassign: true`, and release back to the pool.
+- Allocations synchronize `subscribers.static_ip` and the RADIUS `Framed-IP-Address` reply attribute; CSV export included.
+
+### 14. Bulk Announcements
+- Compose broadcasts with subject, body and notification template, targeting subscribers by account status, plan, city and/or NAS.
+- `POST /api/announcements/preview` counts and samples the audience before delivery; sending creates one in-app notification per matched subscriber (visible in the customer portal) and writes an audit entry.
+
+### 15. Administration
+- Organization branding, currency, tax, invoicing, portal, dunning, FUP and RADIUS settings.
 - Role-based access control (`admin`, `billing`, `support`, `technician`), scrypt password hashing, JWT bearer tokens, audit log of state-changing actions.
-- Full JSON database backup/restore (now including inventory, events, notifications and vouchers) and one-click demo reset.
+- Full JSON database backup/restore (including inventory, events, notifications, vouchers, quotas, IPAM and announcements) and one-click demo reset.
 - Light/dark theme and responsive layout.
 
 ---
@@ -138,11 +154,14 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Network | `GET/POST /network/nas`, `GET/PUT/DELETE /network/nas/:id`, `GET /network/nas/:id/config`, `GET /network/sessions`, `GET /network/sessions/export.csv`, `POST /network/sessions/:id/disconnect`, `POST /network/sessions/simulate`, `GET /network/radius/status`, `GET /network/radius/config/:file`, `GET /network/radius/events`, `GET/POST/PUT/DELETE /network/events` |
 | Tickets | `GET/POST /tickets`, `GET/PUT/DELETE /tickets/:id`, `POST /tickets/:id/comments`, `GET /tickets/export.csv` |
 | Reports | `GET /reports/revenue`, `GET /reports/subscribers`, `GET /reports/bandwidth?days=14`, `GET /reports/export/:type` |
-| Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status` |
+| Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET /portal/quota`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status` |
 | Public Status | `GET /public/status` |
 | Inventory | `GET /inventory/summary`, `GET/POST /inventory/items`, `PUT/DELETE /inventory/items/:id`, `GET/POST /inventory/assignments`, `POST /inventory/assignments/:id/return`, `GET /inventory/export.csv` |
 | Collections | `GET /notifications`, `POST /dunning/run` (`{ dry_run: true }` for preview) |
 | Vouchers | `GET /vouchers`, `POST /vouchers/generate`, `POST /vouchers/:id/revoke`, `DELETE /vouchers/:id`, `GET /vouchers/export.csv` |
+| Quotas / FUP | `GET /quotas`, `GET /quotas/export.csv`, `POST /quotas/evaluate`, `PUT/DELETE /quotas/override/:subscriber_id` |
+| IPAM | `GET /ipam/summary`, `GET/POST /ipam/pools`, `DELETE /ipam/pools/:id`, `GET/POST /ipam/allocations`, `POST /ipam/allocations/:id/release`, `GET /ipam/export.csv` |
+| Announcements | `GET/POST /announcements`, `POST /announcements/preview`, `DELETE /announcements/:id` |
 | Settings | `GET/PUT /settings`, `GET/POST /users`, `PUT/DELETE /users/:id`, `GET /audit`, `GET /backup`, `POST /backup/restore`, `POST /system/reset-demo` |
 
 Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
@@ -161,19 +180,19 @@ isp-suite/
 │       └── pages/          Login, Dashboard, Subscribers, SubscriberDetail, Plans,
 │                           Billing (invoices/payments/aging), Network (NAS/sessions/RADIUS),
 │                           Tickets, Reports, Settings, Portal, Inventory, Events,
-│                           Notifications, Vouchers
+│                           Notifications, Vouchers, Quotas, IPAM, Announcements
 ├── server/
 │   ├── index.js            app factory, static dist serving, startup/shutdown
 │   ├── db.js               SQLite schema, settings, audit, scrypt hashing
 │   ├── auth.js             staff + portal JWT signing/verification, RBAC middleware
 │   ├── seed.js             demo dataset generator
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
-│   ├── services/           billing.js, radius.js, notifications.js, dunning.js
+│   ├── services/           billing.js, radius.js, notifications.js, dunning.js, quotas.js, ipam.js
 │   └── routes/             auth, dashboard, subscribers, plans, billing, network,
 │                           tickets, reports, settings, portal, inventory, events,
-│                           dunning, vouchers
+│                           dunning, vouchers, quotas, ipam, announcements
 ├── scripts/                dev.mjs, seed.js, radius-test.js
-├── tests/                  api.test.js, features.test.js
+├── tests/                  api.test.js, features.test.js, features3.test.js
 └── dist/                   compiled frontend (served by Express)
 ```
 

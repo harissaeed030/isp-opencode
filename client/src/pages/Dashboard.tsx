@@ -160,5 +160,13 @@ export default function Dashboard({ navigate }: { navigate: (r: string) => void 
         </table></div>
       </div>
     </div>
+
+    <div className="card"><div className="card-header"><div className="card-title">Operations Modules</div></div>
+      <div className="card-body row" style={{ flexWrap: 'wrap', gap: 10 }}>
+        {[['quotas', 'Usage Quotas (FUP)'], ['ipam', 'IP Address Management'], ['announcements', 'Bulk Announcements'],
+          ['inventory', 'Inventory & CPE'], ['vouchers', 'Hotspot Vouchers'], ['events', 'Network Status']].map(([r, label]) =>
+          <button key={r} className="btn btn-sm" onClick={() => navigate(r)}>{label} <ArrowRight size={13} /></button>)}
+      </div>
+    </div>
   </div>;
 }

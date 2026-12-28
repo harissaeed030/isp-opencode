@@ -291,6 +291,62 @@ CREATE TABLE IF NOT EXISTS vouchers (
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS quota_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  subscriber_id INTEGER NOT NULL REFERENCES subscribers(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  used_gb REAL NOT NULL DEFAULT 0,
+  cap_gb REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quota_alerts_sub_period ON quota_alerts(subscriber_id, period);
+
+CREATE TABLE IF NOT EXISTS quota_overrides (
+  subscriber_id INTEGER PRIMARY KEY REFERENCES subscribers(id) ON DELETE CASCADE,
+  cap_gb REAL,
+  throttled INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ip_pools (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  network TEXT NOT NULL,
+  prefix_len INTEGER NOT NULL,
+  gateway TEXT,
+  nas_id INTEGER REFERENCES nas_devices(id) ON DELETE SET NULL,
+  area TEXT NOT NULL DEFAULT '',
+  vlan_id INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ip_allocations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pool_id INTEGER NOT NULL REFERENCES ip_pools(id) ON DELETE CASCADE,
+  ip_address TEXT NOT NULL UNIQUE,
+  subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'free',
+  note TEXT NOT NULL DEFAULT '',
+  allocated_at TEXT,
+  released_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ip_alloc_pool ON ip_allocations(pool_id);
+CREATE INDEX IF NOT EXISTS idx_ip_alloc_sub ON ip_allocations(subscriber_id);
+
+CREATE TABLE IF NOT EXISTS announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  template TEXT NOT NULL DEFAULT 'general',
+  segment TEXT NOT NULL DEFAULT '{}',
+  recipient_count INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 db.exec(SCHEMA);
@@ -317,6 +373,9 @@ export const DEFAULT_SETTINGS = {
   dunning_suspend_days: '45',
   portal_enabled: 'true',
   portal_allow_payments: 'true',
+  fup_enabled: 'true',
+  fup_warning_pct: '80',
+  fup_throttle_mbps: '2',
 };
 
 export function getSettings() {

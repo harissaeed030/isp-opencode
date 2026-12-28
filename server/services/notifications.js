@@ -1,6 +1,9 @@
 import { db, now, getSettings } from '../db.js';
 
-export const NOTIFICATION_TEMPLATES = ['invoice_due', 'overdue_reminder', 'suspension_notice', 'payment_received', 'maintenance', 'general'];
+export const NOTIFICATION_TEMPLATES = [
+  'invoice_due', 'overdue_reminder', 'suspension_notice', 'payment_received',
+  'maintenance', 'general', 'announcement', 'welcome', 'quota_warning', 'quota_exceeded',
+];
 
 export function createNotification({ subscriberId, invoiceId = null, template = 'general', subject, body = '', channel = 'in_app', status = 'sent' }) {
   if (!subscriberId) return null;

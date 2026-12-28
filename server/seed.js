@@ -1,5 +1,8 @@
 import { db, now, DEFAULT_SETTINGS, setSetting, hashPassword, audit } from './db.js';
 import { createInvoiceForSubscriber, recordPayment, monthBounds, addDays } from './services/billing.js';
+import { createPool, allocateIp } from './services/ipam.js';
+import { evaluateQuotas, setQuotaOverride } from './services/quotas.js';
+import { createNotification } from './services/notifications.js';
 
 let seed = 1337;
 const rand = () => {
@@ -24,7 +27,8 @@ export function seedDatabase({ force = false } = {}) {
   if (existing > 0 && !force) return { seeded: false, reason: 'Database already contains data' };
 
   const wipe = () => {
-    for (const t of ['audit_logs', 'notifications', 'network_events', 'asset_assignments', 'inventory_items',
+    for (const t of ['audit_logs', 'notifications', 'announcements', 'ip_allocations', 'ip_pools',
+      'quota_overrides', 'quota_alerts', 'network_events', 'asset_assignments', 'inventory_items',
       'vouchers', 'ticket_comments', 'tickets', 'payments', 'invoice_items', 'invoices',
       'radius_sessions', 'subscribers', 'nas_devices', 'plans', 'users']) {
       db.prepare(`DELETE FROM ${t}`).run();
@@ -51,10 +55,10 @@ export function seedDatabase({ force = false } = {}) {
 
   // Plans
   const planData = [
-    ['Fiber Starter', 'STARTER-10', 'Affordable entry-level fiber for browsing and streaming.', 10, 5, 0, 2900, 1.5, 10],
-    ['Fiber Home', 'HOME-25', 'Reliable home plan for multiple devices and HD streaming.', 25, 10, 0, 4900, 1.5, 20],
-    ['Fiber Home Plus', 'HOME-50', 'Fast symmetrical-ready fiber for busy households.', 50, 20, 0, 6900, 2, 30],
-    ['Fiber Pro', 'PRO-100', 'Low-latency gigabit-class access for remote work and gaming.', 100, 50, 0, 9900, 2, 40],
+    ['Fiber Starter', 'STARTER-10', 'Affordable entry-level fiber for browsing and streaming.', 10, 5, 100, 2900, 1.5, 10],
+    ['Fiber Home', 'HOME-25', 'Reliable home plan for multiple devices and HD streaming.', 25, 10, 250, 4900, 1.5, 20],
+    ['Fiber Home Plus', 'HOME-50', 'Fast symmetrical-ready fiber for busy households.', 50, 20, 500, 6900, 2, 30],
+    ['Fiber Pro', 'PRO-100', 'Low-latency gigabit-class access for remote work and gaming.', 100, 50, 1000, 9900, 2, 40],
     ['Business 200', 'BIZ-200', 'Dedicated SLA, static IP option and priority support.', 200, 100, 0, 17900, 2, 50],
     ['Enterprise 500', 'ENT-500', 'High-throughput connectivity with custom routing.', 500, 250, 0, 34900, 1.5, 60],
   ];
@@ -280,6 +284,61 @@ export function seedDatabase({ force = false } = {}) {
     }
   }
 
+  // IPAM pools & allocations
+  const poolPortland = createPool({ name: 'PPPoE Pool — Portland', cidr: '100.64.10.0/24',
+    gateway: '100.64.10.1', nas_id: nasIds[0], area: 'Portland', vlan_id: 10, notes: 'Residential PPPoE pool', userId: 1 });
+  const poolWest = createPool({ name: 'PPPoE Pool — Westside', cidr: '100.64.20.0/24',
+    gateway: '100.64.20.1', nas_id: nasIds[1], area: 'Beaverton', vlan_id: 20, notes: 'Westside PPPoE pool', userId: 1 });
+  const poolStatic = createPool({ name: 'Business Static Block', cidr: '203.0.113.0/27',
+    gateway: '203.0.113.1', nas_id: nasIds[0], area: 'Portland', notes: 'Static IP assignments for business customers', userId: 1 });
+  const pools = [poolPortland, poolWest, poolStatic];
+  for (let i = 0; i < subIds.length; i++) {
+    const sub = db.prepare('SELECT * FROM subscribers WHERE id = ?').get(subIds[i]);
+    if (sub.status !== 'active') continue;
+    try {
+      allocateIp({
+        pool_id: i >= 26 && i % 2 === 0 ? poolStatic.id : (i % 2 === 0 ? poolPortland.id : poolWest.id),
+        subscriber_id: sub.id, note: 'Provisioned during installation', userId: 1,
+      });
+    } catch { /* ignore conflicts on demo data */ }
+  }
+  for (let i = 0; i < 4; i++) {
+    try { allocateIp({ pool_id: poolStatic.id, status: 'reserved', note: 'Held for future business installs', userId: 1 }); } catch {}
+  }
+
+  // Broadcast announcements
+  const announcementData = [
+    ['Upcoming fiber maintenance — Beaverton & Hillsboro',
+      'Our field team will perform scheduled fiber splice work on Tuesday between 01:00 and 03:00 PST. Brief interruptions may occur.',
+      'maintenance', { city: 'Beaverton' }],
+    ['New online payment options available',
+      'You can now pay invoices directly from the customer portal using card, bank transfer or mobile money. Receipts are sent instantly.',
+      'announcement', { status: 'active' }],
+    ['Welcome to Northstar Fiber',
+      'Thank you for choosing Northstar Fiber. Your PPPoE credentials and self-service portal are ready to use.',
+      'welcome', {}],
+  ];
+  const insertAnnouncement = db.prepare(`INSERT INTO announcements
+    (subject, body, template, segment, recipient_count, created_by, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)`);
+  for (const [subject, body, template, segment] of announcementData) {
+    const segJson = JSON.stringify(segment);
+    const conds = []; const params = [];
+    if (segment.status) { conds.push('status = ?'); params.push(segment.status); }
+    if (segment.city) { conds.push('LOWER(city) = LOWER(?)'); params.push(segment.city); }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const targets = db.prepare(`SELECT id FROM subscribers ${where}`).all(...params);
+    const ts = isoDaysAgo(Math.floor(rand() * 20) + 1);
+    insertAnnouncement.run(subject, body, template, segJson, targets.length, ts);
+    for (const t of targets) createNotification({ subscriberId: t.id, template, subject, body });
+  }
+
+  // Fair Usage Policy: sample overrides + evaluated alerts/notifications
+  const overrideSub = db.prepare("SELECT id FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1").get();
+  if (overrideSub) setQuotaOverride({ subscriberId: overrideSub.id, capGb: 50, throttled: false,
+    reason: 'Custom low-cap trial plan', userId: 1 });
+  evaluateQuotas({ apply: true, userId: 1 });
+
   audit(1, 'system.seed', 'system', '', { subscribers: subIds.length, invoices: db.prepare('SELECT COUNT(*) AS c FROM invoices').get().c });
-  return { seeded: true, users: 4, plans: planIds.length, nas: nasIds.length, subscribers: subIds.length, inventory: itemIds.length, vouchers: 8 };
+  return { seeded: true, users: 4, plans: planIds.length, nas: nasIds.length, subscribers: subIds.length,
+    inventory: itemIds.length, vouchers: 8, ip_pools: pools.length, announcements: announcementData.length };
 }

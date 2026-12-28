@@ -1,6 +1,8 @@
 import dgram from 'node:dgram';
 import crypto from 'node:crypto';
 import { db, now, getSettings, audit, uid } from '../db.js';
+import { periodUsage, effectiveCap, isThrottled, currentPeriod } from './quotas.js';
+import { getSubscriberIp } from './ipam.js';
 
 export const RADIUS_CODES = {
   ACCESS_REQUEST: 1,
@@ -312,17 +314,32 @@ export class RadiusServer {
       return;
     }
 
-    const timeout = voucher ? voucher.duration_minutes * 60 : (Number(getSettings().session_timeout_sec) || 86400);
-    const filterId = voucher
+    const settings = getSettings();
+    const timeout = voucher ? voucher.duration_minutes * 60 : (Number(settings.session_timeout_sec) || 86400);
+    let filterId = voucher
       ? `VOUCHER-${voucher.plan_code || 'DEFAULT'}-${voucher.download_mbps || 0}M/${voucher.upload_mbps || 0}M`
       : `${sub.plan_code || 'PLAN'}-${sub.download_mbps}M/${sub.upload_mbps}M`;
+    let fupNotice = '';
+    if (sub && settings.fup_enabled === 'true') {
+      const period = currentPeriod();
+      const cap = effectiveCap(sub, period).cap;
+      const used = Number(periodUsage(period).get(sub.id)?.octets || 0) / 1024 ** 3;
+      if (cap > 0 && (used >= cap || isThrottled(sub.id, period))) {
+        const mbps = Number(settings.fup_throttle_mbps) || 2;
+        filterId = `FUP-${sub.plan_code || 'PLAN'}-${mbps}M/${mbps}M`;
+        fupNotice = `Fair usage limit reached — speed limited to ${mbps} Mbps`;
+      }
+    }
+    const vlanId = sub?.vlan_id || voucher?.vlan_id;
+    if (vlanId) filterId += `|VLAN:${vlanId}`;
     const replyAttrs = [
       [ATTR.FILTER_ID, filterId],
       [ATTR.SESSION_TIMEOUT, timeout],
       [ATTR.ACCT_INTERIM_INTERVAL, 900],
     ];
-    if (sub?.static_ip) replyAttrs.push([ATTR.FRAMED_IP_ADDRESS, sub.static_ip]);
-    if (sub?.vlan_id || voucher?.vlan_id) replyAttrs.push([ATTR.FILTER_ID, `VLAN:${sub?.vlan_id || voucher.vlan_id}`]);
+    if (fupNotice) replyAttrs.push([ATTR.REPLY_MESSAGE, fupNotice]);
+    const framedIp = sub ? (getSubscriberIp(sub.id) || sub.static_ip) : null;
+    if (framedIp) replyAttrs.push([ATTR.FRAMED_IP_ADDRESS, framedIp]);
 
     if (voucher) {
       db.prepare(`UPDATE vouchers SET used_count = used_count + 1,
