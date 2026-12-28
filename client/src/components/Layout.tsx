@@ -1,0 +1,125 @@
+import React, { useState } from 'react';
+import {
+  Activity, BarChart3, Bell, Boxes, CreditCard, FileText, LayoutDashboard, LogOut, Menu, Moon,
+  Radio, Settings, Sun, Ticket, Users, Wifi, X, Zap,
+} from 'lucide-react';
+import type { User } from '../types';
+
+const NAV = [
+  { section: 'Overview', items: [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'reports', label: 'Reports', icon: BarChart3 },
+  ]},
+  { section: 'Customers', items: [
+    { id: 'subscribers', label: 'Subscribers', icon: Users },
+    { id: 'plans', label: 'Service Plans', icon: Zap },
+    { id: 'inventory', label: 'Inventory & CPE', icon: Boxes },
+    { id: 'tickets', label: 'Support Tickets', icon: Ticket },
+    { id: 'portal', label: 'Customer Portal', icon: Users },
+  ]},
+  { section: 'Finance', items: [
+    { id: 'invoices', label: 'Invoices', icon: FileText },
+    { id: 'payments', label: 'Payments', icon: CreditCard },
+    { id: 'billing', label: 'Billing & Aging', icon: Activity },
+    { id: 'notifications', label: 'Collections & Alerts', icon: Bell },
+  ]},
+  { section: 'Network', items: [
+    { id: 'nas', label: 'NAS Devices', icon: Radio },
+    { id: 'sessions', label: 'Live Sessions', icon: Wifi },
+    { id: 'radius', label: 'RADIUS Config', icon: Settings },
+    { id: 'events', label: 'Status & Maintenance', icon: Activity },
+    { id: 'vouchers', label: 'Hotspot Vouchers', icon: Ticket },
+  ]},
+  { section: 'Administration', items: [
+    { id: 'settings', label: 'Settings & Staff', icon: Settings },
+  ]},
+];
+
+export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
+  dashboard: { title: 'Dashboard', sub: 'Real-time overview of your ISP operations' },
+  subscribers: { title: 'Subscribers', sub: 'Customer accounts, connections and balances' },
+  plans: { title: 'Service Plans', sub: 'Bandwidth profiles, pricing and VLAN assignments' },
+  invoices: { title: 'Invoices', sub: 'Billing statements, tax and payment status' },
+  payments: { title: 'Payments', sub: 'Recorded collections and payment methods' },
+  billing: { title: 'Billing & Collections', sub: 'Run billing cycles and track receivables aging' },
+  nas: { title: 'NAS Devices', sub: 'BRAS, OLT and edge access equipment' },
+  sessions: { title: 'Live Sessions', sub: 'RADIUS authentication and accounting sessions' },
+  radius: { title: 'RADIUS Configuration', sub: 'Export FreeRADIUS clients and subscriber credentials' },
+  tickets: { title: 'Support Tickets', sub: 'Incident tracking and customer support queue' },
+  reports: { title: 'Reports', sub: 'Revenue, subscriber growth and bandwidth analytics' },
+  inventory: { title: 'Inventory & CPE', sub: 'Stock catalog and customer equipment assignments' },
+  events: { title: 'Status & Maintenance', sub: 'Outages, incidents and scheduled network work' },
+  notifications: { title: 'Collections & Alerts', sub: 'Automated dunning rules and customer notifications' },
+  vouchers: { title: 'Hotspot Vouchers', sub: 'Time-limited RADIUS access codes' },
+  portal: { title: 'Customer Portal', sub: 'Subscriber self-service center' },
+  settings: { title: 'Settings & Staff', sub: 'Organization, RADIUS server, users and backups' },
+};
+
+export function Layout({ user, route, navigate, onLogout, children }: {
+  user: User; route: string; navigate: (r: string) => void; onLogout: () => void; children: React.ReactNode;
+}) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.getItem('isp_theme') === 'dark');
+
+  const toggleTheme = () => {
+    const next = !dark;
+    setDark(next);
+    localStorage.setItem('isp_theme', next ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', next ? 'dark' : 'light');
+  };
+  React.useEffect(() => {
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  }, [dark]);
+
+  const go = (r: string) => { navigate(r); setMobileOpen(false); };
+  const meta = PAGE_TITLES[route] || PAGE_TITLES.dashboard;
+
+  return <div className="app-shell">
+    {mobileOpen && <div className="overlay" style={{ zIndex: 35 }} onClick={() => setMobileOpen(false)} />}
+    <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
+      <div className="sidebar-brand">
+        <div className="brand-mark"><Wifi size={20} /></div>
+        <div>
+          <div className="brand-name">ISP Suite</div>
+          <div className="brand-sub">Operations Platform v1.0</div>
+        </div>
+        <button className="icon-btn" style={{ display: mobileOpen ? 'grid' : 'none', marginLeft: 'auto', background: 'transparent', borderColor: 'transparent', color: '#fff' }} onClick={() => setMobileOpen(false)}><X size={16} /></button>
+      </div>
+      <nav className="sidebar-nav">
+        {NAV.map((group) => <div key={group.section}>
+          <div className="nav-label">{group.section}</div>
+          {group.items.map(({ id, label, icon: Icon }) => <button
+            key={id} className={`nav-item ${route === id ? 'active' : ''}`} onClick={() => go(id)}>
+            <Icon size={17} /><span>{label}</span>
+          </button>)}
+        </div>)}
+      </nav>
+      <div className="sidebar-footer">
+        <div className="sidebar-user">
+          <div className="avatar">{user.full_name.split(' ').map((s) => s[0]).slice(0, 2).join('').toUpperCase()}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 650, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.full_name}</div>
+            <div style={{ fontSize: 11, color: 'var(--sidebar-text)', textTransform: 'capitalize' }}>{user.role} · @{user.username}</div>
+          </div>
+          <button className="icon-btn" style={{ background: 'transparent', borderColor: 'transparent', color: '#94a3b8' }} title="Sign out" onClick={onLogout}><LogOut size={16} /></button>
+        </div>
+      </div>
+    </aside>
+    <div className="main-area">
+      <header className="topbar">
+        <button className="icon-btn" style={{ display: window.innerWidth <= 800 ? 'grid' : 'none' }} onClick={() => setMobileOpen(true)}><Menu size={18} /></button>
+        <div>
+          <div className="topbar-title">{meta.title}</div>
+          <div className="topbar-sub">{meta.sub}</div>
+        </div>
+        <div className="topbar-actions">
+          <button className="btn btn-sm" onClick={() => go('portal')}>Customer Portal →</button>
+          <button className="icon-btn" onClick={toggleTheme} title={dark ? 'Light mode' : 'Dark mode'}>
+            {dark ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+        </div>
+      </header>
+      <main className="content">{children}</main>
+    </div>
+  </div>;
+}

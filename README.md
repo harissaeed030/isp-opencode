@@ -1,0 +1,186 @@
+# ISP Suite — Complete Internet Service Provider Platform
+
+A full-stack, self-contained ISP operations platform covering subscriber management, billing and collections, a built-in RADIUS/PPPoE server, support tickets, reporting, and staff administration.
+
+Built with **Node.js 22+** (`node:sqlite` — no native modules to compile), **Express 5**, **React 19**, **Vite 6**, **TypeScript**, **Recharts**, and **lucide-react**.
+
+---
+
+## Quick Start
+
+Requirements: Node.js >= 22.5 (24 recommended) with Corepack enabled.
+
+```bash
+cd isp-suite
+corepack pnpm install
+corepack pnpm approve-builds --all   # first install only (allows esbuild postinstall)
+corepack pnpm build                  # compile React frontend into dist/
+corepack pnpm start                  # http://localhost:3000
+```
+
+On first start the SQLite database (`data/isp.db`) is created and seeded automatically with a realistic demo ISP ("Northstar Fiber").
+
+**Default login:** `admin` / `admin123`
+
+Additional demo accounts:
+
+| Username | Password | Role | Access |
+|---|---|---|---|
+| `admin` | `admin123` | admin | Full access, settings, backups, staff |
+| `billing` | `billing123` | billing | Subscribers, plans, invoices, payments, billing runs |
+| `support` | `support123` | support | Subscribers, tickets, reports (read-only) |
+| `tech` | `tech123` | technician | Network, NAS, sessions, disconnect, tickets |
+
+**Customer portal demo login** (from `#/portal` or the "Customer Portal" button): `NS-1001` / `fiber1000` (any subscriber's account number + PPPoE password works; find them on the Subscribers page).
+
+### Development mode
+
+```bash
+corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
+corepack pnpm test      # 14 integration tests (API, RBAC, billing, portal, inventory, vouchers, RADIUS)
+corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
+corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
+```
+
+### Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `3000` | HTTP port |
+| `HOST` | `0.0.0.0` | HTTP bind address |
+| `ISP_DB_PATH` | `data/isp.db` | SQLite database file |
+| `ISP_TOKEN_SECRET` | generated & persisted in DB | JWT HMAC secret (set explicitly in production) |
+
+---
+
+## Features
+
+### 1. Subscriber CRM
+- Account numbers, service plans, connection type, NAS assignment, static IP, MAC address, VLAN, billing day, expiry, notes.
+- PPPoE credentials with one-click password regeneration, linked invoices/payments/sessions/tickets on the subscriber detail page.
+- Search across name, account number, PPPoE username, phone and email; filter by status and plan; paginated; CSV export.
+
+### 2. Service Plans
+- Download/upload Mbps, burst ratio, data cap, VLAN ID, billing cycle, monthly price, active flag.
+- RADIUS `Filter-Id` and VLAN reply attributes derived directly from plans.
+
+### 3. Billing & Collections
+- Monthly billing run (`POST /api/billing/run`) generates prorated/monthly invoices for active and suspended subscribers, with configurable tax rate, due days and invoice/payment prefixes.
+- All money stored as **integer cents**; payments auto-apply to oldest unpaid invoice or become account credit; balances are recomputed transactionally.
+- Printable invoice view, partial payments, voiding, payment deletion, receivables aging buckets (current, 1–30, 31–60, 60+ days), CSV exports.
+
+### 4. Built-in RADIUS Server
+Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js`:
+
+| Port | Protocol | Behavior |
+|---|---|---|
+| `1812` | Access-Request | PAP (MD5 password hiding) and CHAP authentication against subscriber PPPoE credentials; rejects suspended/pending/expired/unknown accounts; returns `Filter-Id`, `Session-Timeout`, `Acct-Interim-Interval`, static IP and VLAN attributes. |
+| `1813` | Accounting-Request | Start (1), Interim-Update (3), Stop (2); tracks octets, packets, duration, terminate cause and live session state. |
+| `3799` | Disconnect / CoA | RFC 3576 Disconnect-Request terminates an active session by username or Acct-Session-Id (ACK/NAK). |
+
+- Client validation by NAS IP + shared secret, request authenticator verification, per-IP rate limiting, event log.
+- Export ready-to-use FreeRADIUS `clients.conf` and `users` files from **RADIUS Config**.
+- NAS device management (BRAS/OLT/router/switch), live session table, manual session disconnect and session simulator.
+
+> Local protocol verification: start the server, then run `corepack pnpm radius:test`. Loopback requests are mapped to the first active NAS so you can test without external equipment.
+
+### 5. Support Tickets
+- Categories, priorities, status workflow (open → in_progress → waiting → resolved → closed), assignments, due dates, threaded comments, CSV export.
+
+### 6. Dashboard & Reports
+- KPI cards (active subscribers, MRR/ARR, outstanding, active sessions, open tickets, collections), revenue & traffic charts, plan mix, NAS status and support queue.
+- Revenue, subscriber growth/geography, utilization and top consumers reports with CSV exports.
+
+### 7. Customer Self-Service Portal (`#/portal`)
+- Separate 24-hour portal JWT signed for a single subscriber; staff and portal tokens are strictly isolated (a portal token cannot call staff APIs and vice versa).
+- Customers sign in with their **account number** (or PPPoE username) and **PPPoE password** — visible on each subscriber's detail page in the staff console.
+- Overview, invoices with printable statements, online payment submission, payment history, connection/session usage, support ticket creation + threaded replies, network notices, and in-app notifications.
+- Toggle portal availability and online payments under **Settings → Portal & Automation**.
+
+### 8. CPE Inventory & Asset Assignment
+- Stock catalog for ONTs, routers, switches, cables, adapters and SIMs with SKU, manufacturer/model, unit price, reorder thresholds, warehouse location and CSV export.
+- Assign equipment with a unique serial number to a subscriber (decrements stock), return assets (restores stock), and view assigned CPE on the subscriber detail page.
+- Low-stock summary KPIs and alerts.
+
+### 9. Network Status & Maintenance
+- Publish scheduled maintenance, outages, incidents and upgrades with severity, affected NAS/city, start/end times and status.
+- Public status endpoint (`GET /api/public/status`) drives both the customer portal notices and a public overall `operational` / `degraded` indicator.
+
+### 10. Automated Dunning & Notifications
+- Configurable overdue reminder and auto-suspension thresholds (`dunning_enabled`, `dunning_reminder_days`, `dunning_suspend_days`).
+- `POST /api/dunning/run` (with `dry_run` preview) creates `overdue_reminder` / `suspension_notice` in-app notifications, suspends severely overdue subscribers and writes audit entries.
+- Payment receipts are generated automatically whenever a payment is recorded; full notification log filterable by template.
+
+### 11. Hotspot Vouchers & RADIUS Event Feed
+- Generate 1–100 time-limited voucher codes with a speed plan, session limit and expiry; export as CSV or revoke instantly.
+- Vouchers authenticate directly against the built-in RADIUS server (username = password = voucher code), returning `Filter-Id` and `Session-Timeout` and consuming one use per authentication.
+- Live RADIUS event feed (`GET /api/network/radius/events`) auto-refreshes on the RADIUS Config page with Accept/Reject/Accounting/CoA events.
+
+### 12. Administration
+- Organization branding, currency, tax, invoicing, portal, dunning and RADIUS settings.
+- Role-based access control (`admin`, `billing`, `support`, `technician`), scrypt password hashing, JWT bearer tokens, audit log of state-changing actions.
+- Full JSON database backup/restore (now including inventory, events, notifications and vouchers) and one-click demo reset.
+- Light/dark theme and responsive layout.
+
+---
+
+## API Overview
+
+All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/login`, and `/api/public/status` are public; staff endpoints require `Authorization: Bearer <staff token>`, and `/api/portal/*` (other than login) requires `Authorization: Bearer <portal token>`.
+
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/logout`, `POST /auth/change-password` |
+| Dashboard | `GET /dashboard` |
+| Subscribers | `GET/POST /subscribers`, `GET/PUT/DELETE /subscribers/:id`, `POST /subscribers/:id/credentials`, `GET /subscribers/export.csv` |
+| Plans | `GET/POST /plans`, `GET/PUT/DELETE /plans/:id` |
+| Billing | `GET /invoices`, `GET /invoices/:id`, `POST /invoices`, `POST /invoices/:id/payments`, `POST /invoices/:id/void`, `GET /invoices/export.csv`, `GET /payments`, `POST /payments`, `DELETE /payments/:id`, `GET /payments/export.csv`, `POST /billing/run`, `GET /billing/aging` |
+| Network | `GET/POST /network/nas`, `GET/PUT/DELETE /network/nas/:id`, `GET /network/nas/:id/config`, `GET /network/sessions`, `GET /network/sessions/export.csv`, `POST /network/sessions/:id/disconnect`, `POST /network/sessions/simulate`, `GET /network/radius/status`, `GET /network/radius/config/:file`, `GET /network/radius/events`, `GET/POST/PUT/DELETE /network/events` |
+| Tickets | `GET/POST /tickets`, `GET/PUT/DELETE /tickets/:id`, `POST /tickets/:id/comments`, `GET /tickets/export.csv` |
+| Reports | `GET /reports/revenue`, `GET /reports/subscribers`, `GET /reports/bandwidth?days=14`, `GET /reports/export/:type` |
+| Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status` |
+| Public Status | `GET /public/status` |
+| Inventory | `GET /inventory/summary`, `GET/POST /inventory/items`, `PUT/DELETE /inventory/items/:id`, `GET/POST /inventory/assignments`, `POST /inventory/assignments/:id/return`, `GET /inventory/export.csv` |
+| Collections | `GET /notifications`, `POST /dunning/run` (`{ dry_run: true }` for preview) |
+| Vouchers | `GET /vouchers`, `POST /vouchers/generate`, `POST /vouchers/:id/revoke`, `DELETE /vouchers/:id`, `GET /vouchers/export.csv` |
+| Settings | `GET/PUT /settings`, `GET/POST /users`, `PUT/DELETE /users/:id`, `GET /audit`, `GET /backup`, `POST /backup/restore`, `POST /system/reset-demo` |
+
+Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
+
+---
+
+## Project Layout
+
+```
+isp-suite/
+├── client/                 React + TypeScript + Vite frontend
+│   └── src/
+│       ├── api.ts          fetch wrapper, token handling, formatting helpers
+│       ├── types.ts        shared API types
+│       ├── components/     Layout, modal/drawer/table UI primitives
+│       └── pages/          Login, Dashboard, Subscribers, SubscriberDetail, Plans,
+│                           Billing (invoices/payments/aging), Network (NAS/sessions/RADIUS),
+│                           Tickets, Reports, Settings, Portal, Inventory, Events,
+│                           Notifications, Vouchers
+├── server/
+│   ├── index.js            app factory, static dist serving, startup/shutdown
+│   ├── db.js               SQLite schema, settings, audit, scrypt hashing
+│   ├── auth.js             staff + portal JWT signing/verification, RBAC middleware
+│   ├── seed.js             demo dataset generator
+│   ├── lib/http.js         validation, pagination, CSV, async error wrapper
+│   ├── services/           billing.js, radius.js, notifications.js, dunning.js
+│   └── routes/             auth, dashboard, subscribers, plans, billing, network,
+│                           tickets, reports, settings, portal, inventory, events,
+│                           dunning, vouchers
+├── scripts/                dev.mjs, seed.js, radius-test.js
+├── tests/                  api.test.js, features.test.js
+└── dist/                   compiled frontend (served by Express)
+```
+
+---
+
+## Notes
+
+- SQLite uses WAL mode and foreign keys; a single Node process owns the database file.
+- For production deployments set `ISP_TOKEN_SECRET` to a strong random value, place the server behind TLS, and restrict UDP ports 1812/1813/3799 and the NAS shared secrets to trusted networks.
+- RADIUS configuration files exported from this app are compatible with FreeRADIUS 3.x clients/authorization sections; NAS equipment should be configured with the shared secret stored in **NAS Devices**.

@@ -1,0 +1,80 @@
+import { Router } from 'express';
+import { db, now, audit } from '../db.js';
+import { requireRoles } from '../auth.js';
+import { asyncHandler, fail, intVal, strVal, enumVal } from '../lib/http.js';
+
+export const eventsRouter = Router();
+export const publicStatusRouter = Router();
+
+const TYPE = ['maintenance', 'outage', 'incident', 'upgrade'];
+const SEVERITY = ['info', 'warning', 'critical'];
+const STATUS = ['scheduled', 'active', 'resolved'];
+
+const selectEvent = `SELECT e.*, n.short_name AS nas_short_name, u.full_name AS creator_name
+  FROM network_events e LEFT JOIN nas_devices n ON n.id = e.nas_id LEFT JOIN users u ON u.id = e.created_by`;
+
+eventsRouter.get('/', asyncHandler((req, res) => {
+  const cond = []; const params = [];
+  if (req.query.status) { cond.push('e.status = ?'); params.push(enumVal(req.query.status, STATUS, 'status')); }
+  if (req.query.type) { cond.push('e.type = ?'); params.push(enumVal(req.query.type, TYPE, 'type')); }
+  const where = cond.length ? `WHERE ${cond.join(' AND ')}` : '';
+  res.json({ data: db.prepare(`${selectEvent} ${where} ORDER BY e.starts_at DESC, e.id DESC LIMIT 200`).all(...params) });
+}));
+
+eventsRouter.post('/', requireRoles('admin', 'technician', 'support'), asyncHandler((req, res) => {
+  const title = strVal(req.body.title, 'title', { max: 200, required: true });
+  const ts = now();
+  const r = db.prepare(`INSERT INTO network_events
+    (title, description, type, severity, nas_id, affected_area, starts_at, ends_at, status, created_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    title, strVal(req.body.description, 'description', { max: 5000 }),
+    enumVal(req.body.type, TYPE, 'type', 'maintenance'),
+    enumVal(req.body.severity, SEVERITY, 'severity', 'info'),
+    req.body.nas_id ? intVal(req.body.nas_id, 'nas_id', { min: 1 }) : null,
+    strVal(req.body.affected_area, 'affected_area', { max: 120 }),
+    strVal(req.body.starts_at, 'starts_at', { max: 30, required: true }),
+    strVal(req.body.ends_at, 'ends_at', { max: 30 }) || null,
+    enumVal(req.body.status, STATUS, 'status', 'scheduled'),
+    req.user.id, ts, ts
+  );
+  const id = Number(r.lastInsertRowid);
+  audit(req.user.id, 'network_event.create', 'network_event', id, { title }, req.ip);
+  res.status(201).json({ event: db.prepare(`${selectEvent} WHERE e.id = ?`).get(id) });
+}));
+
+eventsRouter.put('/:id', requireRoles('admin', 'technician', 'support'), asyncHandler((req, res) => {
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const e = db.prepare('SELECT * FROM network_events WHERE id = ?').get(id);
+  if (!e) fail(404, 'Event not found');
+  db.prepare(`UPDATE network_events SET title=?, description=?, type=?, severity=?, nas_id=?, affected_area=?,
+    starts_at=?, ends_at=?, status=?, updated_at=? WHERE id=?`).run(
+    req.body.title !== undefined ? strVal(req.body.title, 'title', { max: 200, required: true }) : e.title,
+    req.body.description !== undefined ? strVal(req.body.description, 'description', { max: 5000 }) : e.description,
+    enumVal(req.body.type, TYPE, 'type', e.type),
+    enumVal(req.body.severity, SEVERITY, 'severity', e.severity),
+    req.body.nas_id !== undefined ? (req.body.nas_id ? intVal(req.body.nas_id, 'nas_id', { min: 1 }) : null) : e.nas_id,
+    req.body.affected_area !== undefined ? strVal(req.body.affected_area, 'affected_area', { max: 120 }) : e.affected_area,
+    req.body.starts_at !== undefined ? strVal(req.body.starts_at, 'starts_at', { max: 30, required: true }) : e.starts_at,
+    req.body.ends_at !== undefined ? (strVal(req.body.ends_at, 'ends_at', { max: 30 }) || null) : e.ends_at,
+    enumVal(req.body.status, STATUS, 'status', e.status), now(), id
+  );
+  audit(req.user.id, 'network_event.update', 'network_event', id, {}, req.ip);
+  res.json({ event: db.prepare(`${selectEvent} WHERE e.id = ?`).get(id) });
+}));
+
+eventsRouter.delete('/:id', requireRoles('admin'), asyncHandler((req, res) => {
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  if (!db.prepare('SELECT id FROM network_events WHERE id = ?').get(id)) fail(404, 'Event not found');
+  db.prepare('DELETE FROM network_events WHERE id = ?').run(id);
+  audit(req.user.id, 'network_event.delete', 'network_event', id, {}, req.ip);
+  res.json({ ok: true });
+}));
+
+publicStatusRouter.get('/status', asyncHandler((_req, res) => {
+  const settings = db.prepare("SELECT key, value FROM settings WHERE key IN ('org_name','org_tagline','portal_enabled')").all();
+  const cfg = Object.fromEntries(settings.map((r) => [r.key, r.value]));
+  const events = db.prepare(`${selectEvent}
+    WHERE e.status IN ('active','scheduled','resolved') ORDER BY
+      CASE e.status WHEN 'active' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, e.starts_at DESC LIMIT 30`).all();
+  res.json({ org: cfg, overall: events.some((e) => e.status === 'active' && e.severity !== 'info') ? 'degraded' : 'operational', events });
+}));

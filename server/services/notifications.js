@@ -1,0 +1,30 @@
+import { db, now, getSettings } from '../db.js';
+
+export const NOTIFICATION_TEMPLATES = ['invoice_due', 'overdue_reminder', 'suspension_notice', 'payment_received', 'maintenance', 'general'];
+
+export function createNotification({ subscriberId, invoiceId = null, template = 'general', subject, body = '', channel = 'in_app', status = 'sent' }) {
+  if (!subscriberId) return null;
+  const ts = now();
+  const result = db.prepare(`INSERT INTO notifications
+    (subscriber_id, invoice_id, channel, template, subject, body, status, created_at, sent_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(subscriberId, invoiceId ?? null, channel, template, String(subject || ''), String(body || ''), status, ts, status === 'sent' ? ts : null);
+  return db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(result.lastInsertRowid));
+}
+
+export function formatMoney(cents) {
+  const s = getSettings();
+  return `${s.currency_symbol || '$'}${(Number(cents || 0) / 100).toFixed(2)}`;
+}
+
+export function sendPaymentReceipt(payment) {
+  const sub = db.prepare('SELECT id, full_name FROM subscribers WHERE id = ?').get(payment.subscriber_id);
+  if (!sub) return;
+  createNotification({
+    subscriberId: sub.id,
+    invoiceId: payment.invoice_id,
+    template: 'payment_received',
+    subject: `Payment received — ${payment.reference}`,
+    body: `Thank you, ${sub.full_name}. We received ${formatMoney(payment.amount_cents)} via ${payment.method.replace(/_/g, ' ')}. Reference: ${payment.reference}.`,
+  });
+}

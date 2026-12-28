@@ -1,0 +1,171 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { db, now, nextNumber, getSettings, audit } from '../db.js';
+import { portalRequired, signPortalToken } from '../auth.js';
+import { asyncHandler, fail, intVal, strVal, enumVal, moneyVal, paginate } from '../lib/http.js';
+import { decorateInvoice, recordPayment } from '../services/billing.js';
+
+export const portalRouter = Router();
+
+const eq = (a, b) => {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+portalRouter.post('/login', asyncHandler((req, res) => {
+  const settings = getSettings();
+  if (settings.portal_enabled !== 'true') fail(403, 'Customer portal is disabled');
+  const account = strVal(req.body.account_no, 'account_no', { max: 120, required: true });
+  const password = strVal(req.body.password, 'password', { max: 200, required: true });
+  const sub = db.prepare('SELECT * FROM subscribers WHERE LOWER(account_no) = LOWER(?) OR LOWER(pppoe_username) = LOWER(?)')
+    .get(account, account);
+  if (!sub || !eq(password, sub.pppoe_password)) fail(401, 'Invalid account number or password');
+  audit(null, 'portal.login', 'subscriber', sub.id, {}, req.ip);
+  res.json({
+    token: signPortalToken(sub.id),
+    subscriber: { id: sub.id, account_no: sub.account_no, full_name: sub.full_name, status: sub.status },
+  });
+}));
+
+portalRouter.use(portalRequired);
+
+const mySub = (req) => req.portalSubscriber.id;
+
+portalRouter.get('/me', asyncHandler((req, res) => {
+  const s = db.prepare(`SELECT s.id, s.account_no, s.full_name, s.company, s.email, s.phone, s.address, s.city,
+    s.status, s.pppoe_username, s.static_ip, s.mac_address, s.connection_type, s.billing_day,
+    s.balance_cents, s.joined_at, s.expires_at, s.nas_id, p.name AS plan_name, p.code AS plan_code,
+    p.download_mbps, p.upload_mbps, p.data_cap_gb, n.name AS nas_name
+    FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id LEFT JOIN nas_devices n ON n.id = s.nas_id
+    WHERE s.id = ?`).get(mySub(req));
+  const settings = getSettings();
+  const stats = {
+    unpaid_invoices: db.prepare("SELECT COUNT(*) AS c FROM invoices WHERE subscriber_id = ? AND status IN ('unpaid','partial')").get(s.id).c,
+    open_tickets: db.prepare("SELECT COUNT(*) AS c FROM tickets WHERE subscriber_id = ? AND status NOT IN ('resolved','closed')").get(s.id).c,
+    active_sessions: db.prepare("SELECT COUNT(*) AS c FROM radius_sessions WHERE subscriber_id = ? AND status = 'active'").get(s.id).c,
+    unread_notifications: db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE subscriber_id = ?').get(s.id).c,
+  };
+  res.json({
+    subscriber: s,
+    stats,
+    org: {
+      name: settings.org_name, tagline: settings.org_tagline, email: settings.org_email,
+      phone: settings.org_phone, address: settings.org_address,
+      currency: settings.currency, currency_symbol: settings.currency_symbol,
+    },
+    features: {
+      payments: settings.portal_allow_payments === 'true',
+      dunning_enabled: settings.dunning_enabled === 'true',
+    },
+  });
+}));
+
+portalRouter.get('/invoices', asyncHandler((req, res) => {
+  const { page, limit, offset } = paginate(req, 20);
+  const where = 'WHERE subscriber_id = ?';
+  const rows = db.prepare(`SELECT * FROM invoices ${where} ORDER BY issue_date DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(mySub(req), limit, offset).map(decorateInvoice);
+  const total = db.prepare(`SELECT COUNT(*) AS c FROM invoices ${where}`).get(mySub(req)).c;
+  res.json({ data: rows, total, page, limit, pages: Math.ceil(total / limit) });
+}));
+
+portalRouter.get('/invoices/:id', asyncHandler((req, res) => {
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
+  if (!inv) fail(404, 'Invoice not found');
+  const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id').all(inv.id);
+  const payments = db.prepare('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC').all(inv.id);
+  res.json({ invoice: { ...decorateInvoice(inv), items, payments }, org: getSettings() });
+}));
+
+portalRouter.get('/payments', asyncHandler((req, res) => {
+  const { page, limit, offset } = paginate(req, 20);
+  const rows = db.prepare(`SELECT p.*, i.number AS invoice_number FROM payments p
+    LEFT JOIN invoices i ON i.id = p.invoice_id WHERE p.subscriber_id = ? ORDER BY p.id DESC LIMIT ? OFFSET ?`)
+    .all(mySub(req), limit, offset);
+  const total = db.prepare('SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = ?').get(mySub(req)).c;
+  res.json({ data: rows, total, page, limit, pages: Math.ceil(total / limit) });
+}));
+
+portalRouter.post('/payments', asyncHandler((req, res) => {
+  if (getSettings().portal_allow_payments !== 'true') fail(403, 'Online payments are disabled');
+  const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
+  const method = enumVal(req.body.method, ['card', 'bank_transfer', 'mobile_money', 'cash', 'other'], 'method', 'card');
+  let invoiceId = req.body.invoice_id ? intVal(req.body.invoice_id, 'invoice_id', { min: 1 }) : null;
+  const inv = invoiceId
+    ? db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(invoiceId, mySub(req))
+    : db.prepare("SELECT * FROM invoices WHERE subscriber_id = ? AND status IN ('unpaid','partial') ORDER BY due_date ASC LIMIT 1").get(mySub(req));
+  if (invoiceId && !inv) fail(404, 'Invoice not found');
+  const due = inv ? inv.total_cents - inv.paid_cents : Math.max(0, db.prepare('SELECT balance_cents FROM subscribers WHERE id = ?').get(mySub(req)).balance_cents);
+  if (due <= 0) fail(400, 'No outstanding balance to pay');
+  if (amountCents > due) fail(400, `Amount exceeds outstanding balance (${(due / 100).toFixed(2)})`);
+  const payment = recordPayment({
+    subscriberId: mySub(req), invoiceId: inv?.id ?? null, amountCents, method,
+    referenceNo: strVal(req.body.reference_no, 'reference_no', { max: 100 }),
+    notes: 'Submitted via customer portal', userId: null,
+  });
+  audit(null, 'portal.payment', 'payment', payment.id, { subscriber_id: mySub(req) }, req.ip);
+  res.status(201).json({ payment });
+}));
+
+portalRouter.get('/sessions', asyncHandler((req, res) => {
+  const { page, limit, offset } = paginate(req, 20);
+  const rows = db.prepare(`SELECT r.*, n.short_name AS nas_short_name FROM radius_sessions r
+    LEFT JOIN nas_devices n ON n.id = r.nas_id WHERE r.subscriber_id = ? ORDER BY r.id DESC LIMIT ? OFFSET ?`)
+    .all(mySub(req), limit, offset);
+  const total = db.prepare('SELECT COUNT(*) AS c FROM radius_sessions WHERE subscriber_id = ?').get(mySub(req)).c;
+  res.json({ data: rows, total, page, limit, pages: Math.ceil(total / limit) });
+}));
+
+portalRouter.get('/tickets', asyncHandler((req, res) => {
+  const rows = db.prepare(`SELECT t.*, u.full_name AS assignee_name FROM tickets t
+    LEFT JOIN users u ON u.id = t.assigned_to WHERE t.subscriber_id = ? ORDER BY t.id DESC`).all(mySub(req));
+  res.json({ data: rows });
+}));
+
+portalRouter.get('/tickets/:id', asyncHandler((req, res) => {
+  const t = db.prepare('SELECT * FROM tickets WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
+  if (!t) fail(404, 'Ticket not found');
+  const comments = db.prepare(`SELECT c.id, c.body, c.created_at, u.full_name AS author_name, u.role AS author_role
+    FROM ticket_comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.ticket_id = ? ORDER BY c.id`).all(t.id);
+  res.json({ ticket: { ...t, comments } });
+}));
+
+portalRouter.post('/tickets', asyncHandler((req, res) => {
+  const title = strVal(req.body.title, 'title', { max: 200, required: true });
+  const description = strVal(req.body.description, 'description', { max: 5000 });
+  const category = enumVal(req.body.category, ['network', 'billing', 'installation', 'hardware', 'other'], 'category', 'network');
+  const number = nextNumber('tickets', 'number', 'TKT');
+  const ts = now();
+  const r = db.prepare(`INSERT INTO tickets
+    (number, subscriber_id, title, description, category, priority, status, created_by, due_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'medium', 'open', NULL, NULL, ?, ?)`)
+    .run(number, mySub(req), title, description, category, ts, ts);
+  const id = Number(r.lastInsertRowid);
+  if (description) db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)')
+    .run(id, description, ts);
+  audit(null, 'portal.ticket.create', 'ticket', id, { number }, req.ip);
+  res.status(201).json({ ticket: db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) });
+}));
+
+portalRouter.post('/tickets/:id/comments', asyncHandler((req, res) => {
+  const t = db.prepare('SELECT * FROM tickets WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
+  if (!t) fail(404, 'Ticket not found');
+  const body = strVal(req.body.body, 'body', { max: 5000, required: true });
+  db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)').run(t.id, body, now());
+  db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), t.id);
+  res.status(201).json({ ok: true });
+}));
+
+portalRouter.get('/notifications', asyncHandler((req, res) => {
+  res.json({ data: db.prepare('SELECT * FROM notifications WHERE subscriber_id = ? ORDER BY id DESC LIMIT 100').all(mySub(req)) });
+}));
+
+portalRouter.get('/status', asyncHandler((req, res) => {
+  const sub = db.prepare('SELECT nas_id, city FROM subscribers WHERE id = ?').get(mySub(req));
+  const rows = db.prepare(`SELECT e.*, n.short_name AS nas_short_name FROM network_events e
+    LEFT JOIN nas_devices n ON n.id = e.nas_id
+    WHERE e.status IN ('scheduled','active') AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
+    ORDER BY e.starts_at DESC LIMIT 20`).all(sub.nas_id, sub.city || '');
+  res.json({ data: rows });
+}));
