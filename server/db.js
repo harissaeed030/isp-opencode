@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createMigrator } from './migrations.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
@@ -376,6 +377,19 @@ export const DEFAULT_SETTINGS = {
   fup_enabled: 'true',
   fup_warning_pct: '80',
   fup_throttle_mbps: '2',
+  optical_warn_dbm: '-25',
+  optical_critical_dbm: '-28',
+  monitor_interval_sec: '60',
+  comms_whatsapp_enabled: 'false',
+  comms_sms_enabled: 'false',
+  comms_email_enabled: 'false',
+  security_require_2fa_admin: 'false',
+  security_session_hours: '168',
+  security_max_failed_logins: '5',
+  security_lockout_minutes: '15',
+  gateway_jazzcash_enabled: 'false',
+  gateway_easypaisa_enabled: 'false',
+  gateway_bank_transfer_enabled: 'false',
 };
 
 export function getSettings() {
@@ -408,3 +422,7 @@ export function nextNumber(table, column, prefix) {
 export function isEmpty() {
   return db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0;
 }
+
+// Backward-compatible, idempotent enterprise schema migrations (run before any query).
+export const { runMigrations, migrationStatus, tableExists, columnExists, addColumn } = createMigrator(db, now);
+runMigrations();

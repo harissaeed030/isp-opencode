@@ -24,8 +24,10 @@ export function recomputeInvoice(invoiceId) {
   if (!invoice) return;
   const items = db.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS subtotal FROM invoice_items WHERE invoice_id = ?').get(invoiceId);
   const payments = db.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM payments WHERE invoice_id = ?').get(invoiceId);
-  const subtotal = Math.round(items.subtotal);
-  const taxRate = Number(getSettings().tax_rate) || 0;
+  const discount = Math.max(0, Math.round(Number(invoice.discount_cents) || 0));
+  const subtotal = Math.max(0, Math.round(items.subtotal) - discount);
+  const taxRate = invoice.tax_rate_snapshot !== null && invoice.tax_rate_snapshot !== undefined
+    ? Number(invoice.tax_rate_snapshot) : (Number(getSettings().tax_rate) || 0);
   const taxCents = Math.round((subtotal * taxRate) / 100);
   const total = subtotal + taxCents;
   const paid = Math.min(Math.round(payments.paid), total);
@@ -67,10 +69,15 @@ export function createInvoiceForSubscriber(subscriberId, periodStart, periodEnd,
   const quantity = opts.quantity ?? 1;
   const ts = now();
 
+  const currency = opts.currency || sub.billing_currency || getSettings().currency || 'USD';
+  const taxRate = opts.tax_rate !== undefined ? Number(opts.tax_rate) : (Number(getSettings().tax_rate) || 0);
+  const discountCents = Math.max(0, Math.round(Number(opts.discount_cents) || 0));
   const result = db.prepare(`INSERT INTO invoices
-    (number, subscriber_id, period_start, period_end, issue_date, due_date, notes, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(number, subscriberId, periodStart, periodEnd, issueDate, dueDate, opts.notes || '', ts, ts);
+    (number, subscriber_id, period_start, period_end, issue_date, due_date, notes, currency,
+     tax_rate_snapshot, discount_cents, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(number, subscriberId, periodStart, periodEnd, issueDate, dueDate, opts.notes || '',
+      currency, taxRate, discountCents, ts, ts);
   const invoiceId = Number(result.lastInsertRowid);
 
   db.prepare(`INSERT INTO invoice_items (invoice_id, description, quantity, unit_price_cents, amount_cents)

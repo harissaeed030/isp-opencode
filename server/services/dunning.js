@@ -1,6 +1,7 @@
 import { db, getSettings, audit } from '../db.js';
 import { decorateInvoice } from './billing.js';
 import { createNotification, formatMoney } from './notifications.js';
+import { dispatchEvent } from './communications.js';
 
 /**
  * Automated collections workflow:
@@ -38,6 +39,10 @@ export function runDunning({ userId = null, dryRun = false, disconnect = null } 
         subject: `Service suspended — ${inv.number}`,
         body: `Hello ${sub.full_name}, invoice ${inv.number} (${balance}) is ${info.days_overdue} days overdue. Service has been suspended until the balance is settled. — ${org}`,
       });
+      void dispatchEvent('disconnection', {
+        tenantId: sub.tenant_id || 1, subscriberId: sub.id, phone: sub.phone, email: sub.email,
+        name: sub.full_name, invoice: inv.number, amount: balance, reason: `invoice ${inv.number} overdue`,
+      });
       audit(userId, 'dunning.suspend', 'subscriber', sub.id, { invoice_id: inv.id, days_overdue: info.days_overdue });
       if (typeof disconnect === 'function') {
         const sessions = db.prepare("SELECT id FROM radius_sessions WHERE subscriber_id = ? AND status = 'active'").all(sub.id);
@@ -54,6 +59,10 @@ export function runDunning({ userId = null, dryRun = false, disconnect = null } 
         template: 'overdue_reminder',
         subject: `Overdue invoice ${inv.number}`,
         body: `Hello ${sub.full_name}, invoice ${inv.number} for ${balance} was due on ${inv.due_date} and is now ${info.days_overdue} days overdue. Please settle your account with ${org}.`,
+      });
+      void dispatchEvent('payment_reminder', {
+        tenantId: sub.tenant_id || 1, subscriberId: sub.id, phone: sub.phone, email: sub.email,
+        name: sub.full_name, invoice: inv.number, amount: balance, due_date: inv.due_date,
       });
       audit(userId, 'dunning.remind', 'invoice', inv.id, { subscriber_id: sub.id, days_overdue: info.days_overdue });
     }

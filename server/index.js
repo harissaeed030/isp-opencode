@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { ROOT_DIR, isEmpty, db, now } from './db.js';
 import { HttpError } from './lib/http.js';
 import { authRequired } from './auth.js';
+import { securityHeaders, apiRateLimit } from './services/security.js';
+import { tenantMiddleware } from './services/tenancy.js';
 import { RadiusServer } from './services/radius.js';
 import { seedDatabase } from './seed.js';
 
@@ -25,6 +27,15 @@ import { vouchersRouter } from './routes/vouchers.js';
 import { quotasRouter } from './routes/quotas.js';
 import { ipamRouter } from './routes/ipam.js';
 import { announcementsRouter } from './routes/announcements.js';
+import { securityRouter, passwordResetRouter } from './routes/security.js';
+import { mikrotikRouter } from './routes/mikrotik.js';
+import { oltRouter } from './routes/olt.js';
+import { monitoringRouter } from './routes/monitoring.js';
+import { gatewayRouter, gatewayWebhookRouter } from './routes/payments-gateway.js';
+import { financeRouter } from './routes/finance.js';
+import { saasRouter } from './routes/saas.js';
+import { communicationsRouter } from './routes/communications.js';
+import { startMonitorLoop, stopMonitorLoop } from './services/monitoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
@@ -32,6 +43,8 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 export function createApp(radiusEvents = []) {
   const app = express();
   app.disable('x-powered-by');
+  app.use(securityHeaders);
+  app.use(apiRateLimit);
   app.use(express.json({ limit: '25mb' }));
   app.use(express.urlencoded({ extended: true }));
 
@@ -41,10 +54,15 @@ export function createApp(radiusEvents = []) {
   }));
   app.use('/api/auth', authRouter);
   app.use('/api/public', publicStatusRouter);
+  app.use('/api/gateways', gatewayWebhookRouter);
   app.use('/api/portal', portalRouter);
+  // Public password reset (no session required)
+  app.use('/api', passwordResetRouter);
 
-  // Everything below requires a valid staff session
+  // Everything below requires a valid staff session and tenant context
   app.use('/api', authRequired);
+  app.use('/api', tenantMiddleware);
+  app.use('/api', securityRouter);
   app.get('/api/network/radius/events', (_req, res) => res.json({ data: radiusEvents.slice(-60).reverse() }));
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/subscribers', subscribersRouter);
@@ -61,6 +79,13 @@ export function createApp(radiusEvents = []) {
   app.use('/api/quotas', quotasRouter);
   app.use('/api/ipam', ipamRouter);
   app.use('/api/announcements', announcementsRouter);
+  app.use('/api/mikrotik', mikrotikRouter);
+  app.use('/api/olt', oltRouter);
+  app.use('/api/monitor', monitoringRouter);
+  app.use('/api', gatewayRouter);
+  app.use('/api', financeRouter);
+  app.use('/api/saas', saasRouter);
+  app.use('/api/communications', communicationsRouter);
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
 
@@ -105,6 +130,7 @@ if (isMain) {
     },
   });
   radius.start();
+  startMonitorLoop();
 
   const port = Number(process.env.PORT) || 3000;
   const host = process.env.HOST || '0.0.0.0';
@@ -114,6 +140,7 @@ if (isMain) {
   });
 
   const shutdown = () => {
+    stopMonitorLoop();
     radius.stop();
     server.close(() => { try { db.close(); } catch {} process.exit(0); });
   };

@@ -1,5 +1,6 @@
 import { db, now, getSettings, audit } from '../db.js';
 import { createNotification, NOTIFICATION_TEMPLATES } from './notifications.js';
+import { dispatchEvent } from './communications.js';
 
 export const currentPeriod = () => new Date().toISOString().slice(0, 7);
 
@@ -108,6 +109,10 @@ export function evaluateQuotas({ period = currentPeriod(), apply = false, userId
         subject: `Fair usage limit reached — ${r.cap_gb} GB`,
         body: `Hello ${r.full_name}, you have used ${r.used_gb} GB of your ${r.cap_gb} GB monthly allowance for ${period}. Your speed is now limited to ${throttleMbps} Mbps until the next billing cycle. — ${org}`,
       });
+      void dispatchEvent('quota_exceeded', {
+        tenantId: r.tenant_id || 1, subscriberId: r.subscriber_id, phone: r.phone, email: r.email,
+        name: r.full_name, plan: r.plan, reason: `${r.used_gb} GB of ${r.cap_gb} GB`,
+      });
       audit(userId, 'fup.throttle', 'subscriber', r.subscriber_id, { period, used_gb: r.used_gb, cap_gb: r.cap_gb });
     } else if (warn && !already('quota_warning')) {
       result.warnings++;
@@ -120,6 +125,10 @@ export function evaluateQuotas({ period = currentPeriod(), apply = false, userId
         template: 'quota_warning',
         subject: `${Math.round(r.pct)}% of monthly data used`,
         body: `Hello ${r.full_name}, you have used ${r.used_gb} GB of your ${r.cap_gb} GB allowance for ${period}. Speeds will reduce to ${throttleMbps} Mbps after ${r.cap_gb} GB. — ${org}`,
+      });
+      void dispatchEvent('quota_warning', {
+        tenantId: r.tenant_id || 1, subscriberId: r.subscriber_id, phone: r.phone, email: r.email,
+        name: r.full_name, plan: r.plan, reason: `${r.used_gb} GB of ${r.cap_gb} GB`,
       });
       audit(userId, 'fup.warn', 'subscriber', r.subscriber_id, { period, used_gb: r.used_gb, cap_gb: r.cap_gb });
     }
