@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity, BarChart3, Bell, Boxes, CreditCard, FileText, Gauge, LayoutDashboard, LogOut, Megaphone,
-  Menu, Moon, Network, Radio, Settings, Sun, Ticket, Users, Wifi, X, Zap,
+  Menu, Moon, Network, Radio, Settings, ShieldCheck, Sun, Ticket, Users, Wifi, X, Zap,
 } from 'lucide-react';
 import type { User } from '../types';
 
@@ -36,6 +36,13 @@ const NAV = [
   { section: 'Administration', items: [
     { id: 'settings', label: 'Settings & Staff', icon: Settings },
   ]},
+  { section: 'Enterprise', items: [
+    { id: 'mikrotik', label: 'MikroTik Automation', icon: Network },
+    { id: 'olt', label: 'OLT & ONU Management', icon: Wifi },
+    { id: 'network-monitor', label: 'Network Monitoring', icon: Activity },
+    { id: 'enterprise-billing', label: 'Enterprise Billing', icon: CreditCard },
+    { id: 'security', label: 'Security & 2FA', icon: ShieldCheck },
+  ]},
 ];
 
 export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
@@ -59,6 +66,11 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   announcements: { title: 'Bulk Announcements', sub: 'Targeted customer broadcasts' },
   portal: { title: 'Customer Portal', sub: 'Subscriber self-service center' },
   settings: { title: 'Settings & Staff', sub: 'Organization, RADIUS server, users and backups' },
+  mikrotik: { title: 'MikroTik Automation', sub: 'RouterOS PPPoE provisioning, queues, backups' },
+  olt: { title: 'OLT & ONU Management', sub: 'Huawei, ZTE and VSOL fiber OLT devices' },
+  'network-monitor': { title: 'Network Monitoring', sub: 'Probes, latency, loss, outages and topology' },
+  'enterprise-billing': { title: 'Enterprise Billing', sub: 'Multi-currency revenue, expenses, P&L' },
+  security: { title: 'Security & 2FA', sub: 'TOTP, sessions, login history, IP allowlist' },
 };
 
 export function Layout({ user, route, navigate, onLogout, children }: {

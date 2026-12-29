@@ -21,6 +21,11 @@ import Vouchers from './pages/Vouchers';
 import Quotas from './pages/Quotas';
 import IPAM from './pages/IPAM';
 import Announcements from './pages/Announcements';
+import MikroTik from './pages/MikroTik';
+import OLT from './pages/OLT';
+import NetworkMonitor from './pages/NetworkMonitor';
+import EnterpriseBilling from './pages/EnterpriseBilling';
+import Security from './pages/Security';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -89,6 +94,11 @@ export default function App() {
       case 'quotas': return <Quotas />;
       case 'ipam': return <IPAM />;
       case 'announcements': return <Announcements />;
+      case 'mikrotik': return <MikroTik />;
+      case 'olt': return <OLT />;
+      case 'network-monitor': return <NetworkMonitor />;
+      case 'enterprise-billing': return <EnterpriseBilling />;
+      case 'security': return <Security user={user} />;
       case 'settings': return <Settings user={user} />;
       default: return <Dashboard navigate={navigate} />;
     }

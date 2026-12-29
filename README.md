@@ -30,6 +30,7 @@ Additional demo accounts:
 | `billing` | `billing123` | billing | Subscribers, plans, invoices, payments, billing runs |
 | `support` | `support123` | support | Subscribers, tickets, reports (read-only) |
 | `tech` | `tech123` | technician | Network, NAS, sessions, disconnect, tickets |
+| `superadmin` | `superadmin123` | super_admin | Super admin — multi-tenant management, all permissions |
 
 **Customer portal demo login** (from `#/portal` or the "Customer Portal" button): `NS-1001` / `fiber1000` (any subscriber's account number + PPPoE password works; find them on the Subscribers page).
 
@@ -37,7 +38,7 @@ Additional demo accounts:
 
 ```bash
 corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
-corepack pnpm test      # 18 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS)
+corepack pnpm test      # 42 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT)
 corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
 corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
 ```
@@ -50,6 +51,17 @@ corepack pnpm seed      # seed demo data (use --force to overwrite existing data
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `ISP_DB_PATH` | `data/isp.db` | SQLite database file |
 | `ISP_TOKEN_SECRET` | generated & persisted in DB | JWT HMAC secret (set explicitly in production) |
+| `ISP_ALLOW_DEMO_RESET` | `0` | Set `1` only on non-production to allow destructive demo reset |
+| `ISP_ALLOW_RESET_TOKEN_RESPONSE` | `0` | Set `1` to return password reset token in API response (dev only) |
+| `JAZZCASH_INTEGRITY_SALT` | — | JazzCash merchant integrity salt (env only, never in code) |
+| `EASYPAISA_INTEGRITY_SALT` | — | Easypaisa integrity salt / private key (env only) |
+| `WHATSAPP_ACCESS_TOKEN` | — | WhatsApp Business Cloud API access token |
+| `WHATSAPP_PHONE_NUMBER_ID` | — | WhatsApp Business phone number ID |
+| `SMS_GATEWAY_URL` | — | Generic SMS gateway HTTP endpoint |
+| `EMAIL_SMTP_HOST` | — | SMTP host for email notifications |
+| `EMAIL_SMTP_USER` / `EMAIL_SMTP_PASS` | — | SMTP credentials |
+
+See `.env.example` for the full list of enterprise environment variables.
 
 ---
 
@@ -134,9 +146,63 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 
 ### 15. Administration
 - Organization branding, currency, tax, invoicing, portal, dunning, FUP and RADIUS settings.
-- Role-based access control (`admin`, `billing`, `support`, `technician`), scrypt password hashing, JWT bearer tokens, audit log of state-changing actions.
+- Role-based access control (`admin`, `billing`, `support`, `technician`, `super_admin`), scrypt password hashing, JWT bearer tokens, audit log of state-changing actions.
 - Full JSON database backup/restore (including inventory, events, notifications, vouchers, quotas, IPAM and announcements) and one-click demo reset.
 - Light/dark theme and responsive layout.
+
+### 16. MikroTik RouterOS Automation
+- Binary RouterOS API client (TCP 8728 / TLS 8729) with word-length encoding, MD5-challenge login, print/add/set/remove commands.
+- Multi-router registry with encrypted secrets (AES-256-GCM at rest), connection test, health monitoring (CPU/memory/uptime/version).
+- PPPoE secret auto-provisioning with speed profile and simple-queue bandwidth management.
+- Suspend/activate/disconnect subscribers directly from the ISP console.
+- Router configuration backup with encrypted storage and sync audit log.
+
+### 17. OLT / ONU Management (Huawei, ZTE, VSOL)
+- Capability-based adapters per vendor with CLI (Telnet) and SNMP v2c transport.
+- OLT device registry, ONU discovery and registration, subscriber-to-ONU mapping.
+- Optical power (Rx/Tx) polling with threshold-based alerts and fiber fault tracking.
+- ONU provisioning and deactivation; unsupported operations return explicit capability errors.
+
+### 18. Advanced Network Monitoring
+- Active TCP/HTTP/ICMP probes with latency, packet loss and uptime tracking.
+- Outage detection with automatic incident lifecycle (open → resolved) and audit events.
+- Network topology map with nodes (targets, NAS, MikroTik, OLT) and editable links.
+- Background monitor loop with configurable interval; per-target samples and trends.
+
+### 19. Enterprise Billing & Finance
+- Multi-currency support (USD, PKR, EUR, GBP, AED) with exchange rates and conversion.
+- Invoice tax snapshots, discounts, per-invoice currency, expenses and profit & loss reporting.
+- Collection statistics, staff performance metrics, gateway reconciliation.
+- PDF and XLSX report export (dependency-free, built-in generators).
+
+### 20. Pakistan Payment Gateways (JazzCash / Easypaisa / Bank Transfer)
+- JazzCash HMAC-SHA256 sorted-field signature verification; Easypaisa HMAC or RSA-SHA256.
+- Signed, idempotent webhook callbacks with duplicate detection and auto-settlement.
+- Bank transfer manual verification queue with staff reconciliation.
+- No payment secrets stored in source code — all credentials from environment variables.
+- Gateway transactions table with unique idempotency keys and reconciliation entries.
+
+### 21. Communication Automation (WhatsApp / SMS / Email)
+- WhatsApp Business Cloud API integration with template-based messaging.
+- Generic HTTP SMS gateway adapter (GET/POST, configurable auth header).
+- Native SMTP email sender (implicit TLS on 465, STARTTLS on 587/25).
+- Template engine with `{{placeholder}}` rendering and per-channel enable/disable.
+- Event-driven dispatch (payment reminder, service expiry, disconnect/reconnect, complaint, quota warnings) with delivery logs and retry.
+
+### 22. Enterprise SaaS & Multi-Tenancy
+- Tenants, branches, subscription plans (starter/growth/enterprise) with expiry and subscriber limits.
+- Default tenant `1` maps all pre-existing records — zero data migration required.
+- Tenant isolation enforced on all queries; super admin can switch tenant context via `x-tenant-id` header.
+- Tenant-specific branding (name, color, logo, currency, symbol).
+- Tenant staff management with per-plan staff limits.
+
+### 23. Advanced Security
+- TOTP 2FA (RFC 6238) with backup codes, setup/enable/disable flow.
+- Session management with `user_sessions` table, revocation, and JWT `jti` binding.
+- Login history with IP, user-agent, status and reason; account lockout after failed attempts.
+- Per-user and per-tenant IP allowlists with CIDR support.
+- Granular permission matrix (`permissions` table) with wildcard support.
+- Security events log, rate limiting on API and auth endpoints, secure backup with AES-256-GCM encryption.
 
 ---
 
@@ -163,6 +229,14 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | IPAM | `GET /ipam/summary`, `GET/POST /ipam/pools`, `DELETE /ipam/pools/:id`, `GET/POST /ipam/allocations`, `POST /ipam/allocations/:id/release`, `GET /ipam/export.csv` |
 | Announcements | `GET/POST /announcements`, `POST /announcements/preview`, `DELETE /announcements/:id` |
 | Settings | `GET/PUT /settings`, `GET/POST /users`, `PUT/DELETE /users/:id`, `GET /audit`, `GET /backup`, `POST /backup/restore`, `POST /system/reset-demo` |
+| MikroTik | `GET/POST/DELETE /mikrotik/routers`, `POST /mikrotik/routers/:id/{test,sync,health,backup}`, `GET /mikrotik/backups`, `GET /mikrotik/backups/:id`, `GET /mikrotik/logs`, `POST /mikrotik/subscribers/:id/{provision,suspend,activate,disconnect}` |
+| OLT | `GET /olt/capabilities`, `GET/POST/DELETE /olt/devices`, `POST /olt/devices/:id/{discover,poll-optical}`, `GET/POST /olt/onu`, `GET /olt/onu/:id`, `POST /olt/onu/:id/{provision,register,deactivate}`, `PUT /olt/onu/:id/map`, `GET /olt/optical-alerts`, `POST /olt/optical-alerts/:id/ack`, `GET /olt/faults`, `POST /olt/faults`, `POST /olt/faults/:id/resolve` |
+| Monitoring | `GET /monitor/summary`, `GET /monitor/topology`, `POST /monitor/topology/links`, `GET/POST/DELETE /monitor/targets`, `POST /monitor/targets/:id/check`, `GET /monitor/targets/:id/samples`, `GET/POST /monitor/incidents`, `POST /monitor/incidents/:id/resolve`, `POST /monitor/run` |
+| Finance | `GET /finance/overview`, `GET/POST /finance/expenses`, `DELETE /finance/expenses/:id`, `GET /finance/convert`, `PUT /invoices/:id/finance` |
+| Gateways | `GET /gateways`, `POST /gateways/checkout`, `POST /gateways/verify/:id`, `POST /gateways/bank/reconcile`, `POST /gateways/mandates`, `DELETE /gateways/mandates/:id`, `POST /api/gateways/webhook/:provider` (public) |
+| Communications | `GET /communications/overview`, `GET /communications/templates`, `PUT /communications/templates/:key`, `GET /communications/messages`, `POST /communications/send`, `POST /communications/dispatch`, `POST /communications/retry` |
+| SaaS | `GET /saas/subscription`, `PUT /saas/branding`, `GET/POST /saas/branches`, `PUT/DELETE /saas/branches/:id`, `GET /saas/tenants`, `POST /saas/tenants`, `PUT /saas/tenants/:id`, `POST /saas/tenants/:id/staff` |
+| Security | `GET /security/overview`, `POST /security/2fa/setup`, `POST /security/2fa/enable`, `POST /security/2fa/disable`, `GET /security/sessions`, `DELETE /security/sessions/:jti`, `POST /security/sessions/revoke-all`, `GET /security/login-history`, `GET /security/events`, `PUT /security/policy`, `PUT /security/users/:id/ip-allowlist`, `GET /security/permissions`, `POST /security/password-reset/request`, `POST /security/password-reset/confirm` |
 
 Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
 
@@ -180,19 +254,32 @@ isp-suite/
 │       └── pages/          Login, Dashboard, Subscribers, SubscriberDetail, Plans,
 │                           Billing (invoices/payments/aging), Network (NAS/sessions/RADIUS),
 │                           Tickets, Reports, Settings, Portal, Inventory, Events,
-│                           Notifications, Vouchers, Quotas, IPAM, Announcements
+│                           Notifications, Vouchers, Quotas, IPAM, Announcements,
+│                           MikroTik, OLT, NetworkMonitor, EnterpriseBilling, Security
 ├── server/
 │   ├── index.js            app factory, static dist serving, startup/shutdown
 │   ├── db.js               SQLite schema, settings, audit, scrypt hashing
 │   ├── auth.js             staff + portal JWT signing/verification, RBAC middleware
 │   ├── seed.js             demo dataset generator
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
-│   ├── services/           billing.js, radius.js, notifications.js, dunning.js, quotas.js, ipam.js
+│   ├── lib/pdf.js          dependency-free PDF report generator
+│   ├── lib/xlsx.js         dependency-free XLSX (OOXML) report generator
+│   ├── migrations.js       idempotent versioned schema migrations (v1–v8)
+│   ├── services/           billing.js, radius.js, notifications.js, dunning.js,
+│   │                       quotas.js, ipam.js, routeros.js, mikrotik.js, olt.js,
+│   │                       olt/adapters.js, snmp.js, monitoring.js, finance.js,
+│   │                       crypto.js, security.js, tenancy.js, communications.js,
+│   │                       payments/gateways.js
 │   └── routes/             auth, dashboard, subscribers, plans, billing, network,
 │                           tickets, reports, settings, portal, inventory, events,
-│                           dunning, vouchers, quotas, ipam, announcements
+│                           dunning, vouchers, quotas, ipam, announcements,
+│                           mikrotik, olt, monitoring, finance, payments-gateway,
+│                           communications, saas, security
 ├── scripts/                dev.mjs, seed.js, radius-test.js
-├── tests/                  api.test.js, features.test.js, features3.test.js
+├── tests/                  api.test.js, features.test.js, features3.test.js,
+│                           enterprise.test.js
+├── docs/                   ENTERPRISE_ROADMAP.md, SECURITY_AUDIT_REPORT.md
+├── .env.example            enterprise environment variable reference
 └── dist/                   compiled frontend (served by Express)
 ```
 
@@ -203,3 +290,6 @@ isp-suite/
 - SQLite uses WAL mode and foreign keys; a single Node process owns the database file.
 - For production deployments set `ISP_TOKEN_SECRET` to a strong random value, place the server behind TLS, and restrict UDP ports 1812/1813/3799 and the NAS shared secrets to trusted networks.
 - RADIUS configuration files exported from this app are compatible with FreeRADIUS 3.x clients/authorization sections; NAS equipment should be configured with the shared secret stored in **NAS Devices**.
+- Enterprise adapters (MikroTik RouterOS, OLT Telnet/SNMP, JazzCash/Easypaisa, WhatsApp/SMTP) require external credentials/accounts. Validate against vendor sandboxes before production use. No secrets are stored in source code — all are read from environment variables.
+- See `docs/SECURITY_AUDIT_REPORT.md` for the enterprise security audit and `docs/ENTERPRISE_ROADMAP.md` for the phased implementation roadmap.
+- Database migrations are idempotent and backward-compatible (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`). Existing production data is preserved on upgrade — no demo reseed occurs automatically.

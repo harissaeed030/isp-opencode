@@ -5,6 +5,10 @@ import { portalRequired, signPortalToken } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, enumVal, moneyVal, paginate } from '../lib/http.js';
 import { decorateInvoice, recordPayment } from '../services/billing.js';
 import { getQuotaRows, currentPeriod } from '../services/quotas.js';
+import { publicGatewayInfo, createCheckout } from '../services/payments/gateways.js';
+import { buildPdf } from '../lib/pdf.js';
+import { tenantBranding } from '../services/tenancy.js';
+import { dispatchEvent } from '../services/communications.js';
 
 export const portalRouter = Router();
 
@@ -51,15 +55,29 @@ portalRouter.get('/me', asyncHandler((req, res) => {
     subscriber: s,
     stats,
     org: {
-      name: settings.org_name, tagline: settings.org_tagline, email: settings.org_email,
-      phone: settings.org_phone, address: settings.org_address,
+      name: tenantBranding(s.tenant_id).org_name || settings.org_name, tagline: settings.org_tagline,
+      email: settings.org_email, phone: settings.org_phone, address: settings.org_address,
       currency: settings.currency, currency_symbol: settings.currency_symbol,
     },
     features: {
       payments: settings.portal_allow_payments === 'true',
       dunning_enabled: settings.dunning_enabled === 'true',
+      gateways: publicGatewayInfo().filter((g) => g.enabled),
     },
   });
+}));
+
+portalRouter.put('/profile', asyncHandler((req, res) => {
+  const allowed = ['full_name', 'company', 'email', 'phone', 'address', 'city'];
+  const updates = [];
+  const params = [];
+  for (const key of allowed) if (req.body?.[key] !== undefined) {
+    updates.push(`${key} = ?`);
+    params.push(strVal(req.body[key], key, { max: key === 'address' ? 300 : 160 }));
+  }
+  if (!updates.length) fail(400, 'No profile fields supplied');
+  db.prepare(`UPDATE subscribers SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(now(), ...params, mySub(req));
+  res.json({ subscriber: db.prepare('SELECT id, account_no, full_name, company, email, phone, address, city FROM subscribers WHERE id = ?').get(mySub(req)) });
 }));
 
 portalRouter.get('/invoices', asyncHandler((req, res) => {
@@ -145,6 +163,11 @@ portalRouter.post('/tickets', asyncHandler((req, res) => {
   const id = Number(r.lastInsertRowid);
   if (description) db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)')
     .run(id, description, ts);
+  const sub = db.prepare('SELECT phone, email, tenant_id FROM subscribers WHERE id = ?').get(mySub(req));
+  void dispatchEvent('ticket_created', {
+    tenantId: sub.tenant_id || 1, subscriberId: sub.id, phone: sub.phone, email: sub.email,
+    ticket: `${number}: ${title}`, status: 'open',
+  });
   audit(null, 'portal.ticket.create', 'ticket', id, { number }, req.ip);
   res.status(201).json({ ticket: db.prepare('SELECT * FROM tickets WHERE id = ?').get(id) });
 }));
@@ -177,4 +200,59 @@ portalRouter.get('/quota', asyncHandler((req, res) => {
   const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? ORDER BY id DESC LIMIT 10')
     .all(mySub(req));
   res.json({ period, quota: row, alerts, throttle_mbps: Number(getSettings().fup_throttle_mbps) || 2 });
+}));
+
+portalRouter.get('/usage', asyncHandler((req, res) => {
+  const days = Math.min(30, Math.max(7, Number(req.query.days) || 14));
+  const rows = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const day = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    const r = db.prepare(`SELECT COALESCE(SUM(input_octets),0) AS rx, COALESCE(SUM(output_octets),0) AS tx,
+      COUNT(*) AS sessions FROM radius_sessions WHERE subscriber_id = ? AND substr(start_time, 1, 10) = ?`)
+      .get(mySub(req), day);
+    rows.push({ day, download_gb: Number((r.tx / 1024 ** 3).toFixed(3)),
+      upload_gb: Number((r.rx / 1024 ** 3).toFixed(3)), sessions: r.sessions });
+  }
+  res.json({ data: rows });
+}));
+
+portalRouter.get('/gateways', (_req, res) => {
+  res.json({ data: publicGatewayInfo(), payments_enabled: getSettings().portal_allow_payments === 'true' });
+});
+
+portalRouter.post('/checkout', asyncHandler((req, res) => {
+  if (getSettings().portal_allow_payments !== 'true') fail(403, 'Online payments are disabled');
+  const provider = enumVal(req.body.provider, ['jazzcash', 'easypaisa', 'bank_transfer'], 'provider');
+  const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
+  const result = createCheckout(provider, {
+    tenantId: req.portalSubscriber.tenant_id || 1,
+    subscriberId: mySub(req),
+    invoiceId: req.body.invoice_id ? intVal(req.body.invoice_id, 'invoice_id', { min: 1 }) : null,
+    amountCents,
+  });
+  audit(null, 'portal.checkout', 'gateway_transaction', result.transaction.id, { provider }, req.ip);
+  res.status(201).json(result);
+}));
+
+portalRouter.get('/invoices/:id/pdf', asyncHandler((req, res) => {
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
+  if (!inv) fail(404, 'Invoice not found');
+  const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id').all(inv.id);
+  const sub = db.prepare('SELECT account_no, full_name FROM subscribers WHERE id = ?').get(mySub(req));
+  const org = tenantBranding(req.portalSubscriber.tenant_id).org_name || getSettings().org_name;
+  const rows = [
+    ['Invoice', inv.number], ['Account', sub.account_no], ['Customer', sub.full_name],
+    ['Issue Date', inv.issue_date], ['Due Date', inv.due_date], ['Status', inv.status],
+    ['--- Line Items ---', ''], ...items.map((i) => [i.description, (i.amount_cents / 100).toFixed(2)]),
+    ['--- Totals ---', ''],
+    ['Discount', ((inv.discount_cents || 0) / 100).toFixed(2)],
+    ['Taxable Subtotal', ((inv.subtotal_cents || 0) / 100).toFixed(2)],
+    [`Tax (${inv.tax_rate_snapshot ?? 0}%)`, ((inv.tax_cents || 0) / 100).toFixed(2)],
+    ['Total', ((inv.total_cents || 0) / 100).toFixed(2)],
+    ['Paid', ((inv.paid_cents || 0) / 100).toFixed(2)],
+    ['Balance Due', (((inv.total_cents || 0) - (inv.paid_cents || 0)) / 100).toFixed(2)],
+  ];
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${inv.number}.pdf"`);
+  res.send(buildPdf({ title: `Invoice ${inv.number}`, headers: ['Description', 'Amount'], rows, org }));
 }));

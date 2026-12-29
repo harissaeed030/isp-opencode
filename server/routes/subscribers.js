@@ -9,6 +9,7 @@ import { recomputeSubscriberBalance } from '../services/billing.js';
 import { createNotification } from '../services/notifications.js';
 import { getQuotaRows, currentPeriod } from '../services/quotas.js';
 import { getSubscriberIp } from '../services/ipam.js';
+import { enforceSubscriberLimit, tenantWhere } from '../services/tenancy.js';
 
 export const subscribersRouter = Router();
 subscribersRouter.use(authRequired);
@@ -20,17 +21,18 @@ const SORT_COLS = {
   joined_at: 's.joined_at', balance_cents: 's.balance_cents', plan: 'p.name',
 };
 
-function getSubscriber(id) {
+function getSubscriber(id, tenantId = 1) {
   return db.prepare(`SELECT s.*, p.name AS plan_name, p.code AS plan_code, p.download_mbps, p.upload_mbps,
                      p.vlan_id, p.price_cents AS plan_price_cents, n.name AS nas_name, n.short_name AS nas_short_name
                      FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id
-                     LEFT JOIN nas_devices n ON n.id = s.nas_id WHERE s.id = ?`).get(id);
+                     LEFT JOIN nas_devices n ON n.id = s.nas_id
+                     WHERE s.id = ? AND ${tenantWhere(tenantId, 's')}`).get(id, tenantId);
 }
 
 subscribersRouter.get('/', asyncHandler((req, res) => {
   const { page, limit, offset } = paginate(req);
-  const conds = [];
-  const params = [];
+  const conds = [tenantWhere(req.tenantId, 's')];
+  const params = [req.tenantId];
   if (req.query.search) {
     conds.push('(s.full_name LIKE ? OR s.account_no LIKE ? OR s.pppoe_username LIKE ? OR s.phone LIKE ? OR s.email LIKE ?)');
     const q = `%${String(req.query.search).trim()}%`;
@@ -50,10 +52,11 @@ subscribersRouter.get('/', asyncHandler((req, res) => {
   res.json({ data: rows, total, page, limit, pages: Math.ceil(total / limit) });
 }));
 
-subscribersRouter.get('/export.csv', asyncHandler((_req, res) => {
+subscribersRouter.get('/export.csv', asyncHandler((req, res) => {
   const rows = db.prepare(`SELECT s.account_no, s.full_name, s.company, s.email, s.phone, s.address, s.city,
     s.status, p.name AS plan, s.pppoe_username, s.static_ip, s.balance_cents, s.joined_at
-    FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id ORDER BY s.id`).all();
+    FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id
+    WHERE ${tenantWhere(req.tenantId, 's')} ORDER BY s.id`).all(req.tenantId);
   csvResponse(res, 'subscribers.csv',
     ['Account', 'Name', 'Company', 'Email', 'Phone', 'Address', 'City', 'Status', 'Plan', 'PPPoE User', 'Static IP', 'Balance', 'Joined'],
     rows.map((r) => [r.account_no, r.full_name, r.company, r.email, r.phone, r.address, r.city, r.status,
@@ -62,7 +65,7 @@ subscribersRouter.get('/export.csv', asyncHandler((_req, res) => {
 
 subscribersRouter.get('/:id', asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  const sub = getSubscriber(id);
+  const sub = getSubscriber(id, req.tenantId);
   if (!sub) fail(404, 'Subscriber not found');
   const invoices = db.prepare('SELECT * FROM invoices WHERE subscriber_id = ? ORDER BY id DESC').all(id)
     .map((i) => ({ ...i, is_overdue: i.status !== 'paid' && i.status !== 'void' && i.due_date < now().slice(0, 10) }));
@@ -106,6 +109,7 @@ function parseSubscriberBody(body, existing = null) {
 }
 
 subscribersRouter.post('/', asyncHandler((req, res) => {
+  enforceSubscriberLimit(req.tenantId, req.user.id);
   const v = parseSubscriberBody(req.body);
   const accountNo = strVal(req.body.account_no, 'account_no', { max: 40 })
     || `NS-${String(Date.now()).slice(-6)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
@@ -115,10 +119,10 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
   if (db.prepare('SELECT id FROM subscribers WHERE pppoe_username = ?').get(v.pppoe_username)) fail(409, 'PPPoE username already exists');
   const ts = now();
   const r = db.prepare(`INSERT INTO subscribers
-    (account_no, full_name, company, email, phone, address, city, plan_id, status, pppoe_username, pppoe_password,
+    (tenant_id, account_no, full_name, company, email, phone, address, city, plan_id, status, pppoe_username, pppoe_password,
      static_ip, mac_address, nas_id, connection_type, billing_day, balance_cents, joined_at, expires_at, notes, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`)
-    .run(accountNo, v.full_name, v.company, v.email, v.phone, v.address, v.city, v.plan_id, v.status,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`)
+    .run(req.tenantId, accountNo, v.full_name, v.company, v.email, v.phone, v.address, v.city, v.plan_id, v.status,
       v.pppoe_username, v.pppoe_password, v.static_ip, v.mac_address, v.nas_id, v.connection_type,
       v.billing_day, ts.slice(0, 10), v.expires_at, v.notes, ts, ts);
   const id = Number(r.lastInsertRowid);
@@ -129,12 +133,12 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
     body: `Hello ${v.full_name}, your account ${accountNo} is ready. PPPoE username: ${v.pppoe_username}. You can view invoices, usage and support tickets in the customer portal.`,
   });
   audit(req.user.id, 'subscriber.create', 'subscriber', id, { account_no: accountNo }, req.ip);
-  res.status(201).json({ subscriber: getSubscriber(id) });
+  res.status(201).json({ subscriber: getSubscriber(id, req.tenantId) });
 }));
 
 subscribersRouter.put('/:id', asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  const existing = db.prepare('SELECT * FROM subscribers WHERE id = ?').get(id);
+  const existing = db.prepare(`SELECT * FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!existing) fail(404, 'Subscriber not found');
   const v = parseSubscriberBody(req.body, existing);
   if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ?').get(v.plan_id)) fail(400, 'Plan not found');
@@ -148,12 +152,12 @@ subscribersRouter.put('/:id', asyncHandler((req, res) => {
       v.pppoe_password, v.static_ip, v.mac_address, v.nas_id, v.connection_type, v.billing_day,
       v.expires_at, v.notes, now(), id);
   audit(req.user.id, 'subscriber.update', 'subscriber', id, {}, req.ip);
-  res.json({ subscriber: getSubscriber(id) });
+  res.json({ subscriber: getSubscriber(id, req.tenantId) });
 }));
 
 subscribersRouter.post('/:id/credentials', asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  if (!db.prepare('SELECT id FROM subscribers WHERE id = ?').get(id)) fail(404, 'Subscriber not found');
+  if (!db.prepare(`SELECT id FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId)) fail(404, 'Subscriber not found');
   const password = strVal(req.body.password, 'password', { max: 100 })
     || `fib${uid().slice(0, 8)}`;
   db.prepare('UPDATE subscribers SET pppoe_password = ?, updated_at = ? WHERE id = ?').run(password, now(), id);
@@ -163,7 +167,7 @@ subscribersRouter.post('/:id/credentials', asyncHandler((req, res) => {
 
 subscribersRouter.delete('/:id', requireRoles('admin'), asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  const sub = db.prepare('SELECT id, account_no FROM subscribers WHERE id = ?').get(id);
+  const sub = db.prepare(`SELECT id, account_no FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!sub) fail(404, 'Subscriber not found');
   db.prepare('DELETE FROM subscribers WHERE id = ?').run(id);
   recomputeSubscriberBalance(id);

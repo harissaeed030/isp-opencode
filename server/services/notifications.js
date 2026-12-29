@@ -1,4 +1,5 @@
 import { db, now, getSettings } from '../db.js';
+import { dispatchEvent } from './communications.js';
 
 export const NOTIFICATION_TEMPLATES = [
   'invoice_due', 'overdue_reminder', 'suspension_notice', 'payment_received',
@@ -29,5 +30,11 @@ export function sendPaymentReceipt(payment) {
     template: 'payment_received',
     subject: `Payment received — ${payment.reference}`,
     body: `Thank you, ${sub.full_name}. We received ${formatMoney(payment.amount_cents)} via ${payment.method.replace(/_/g, ' ')}. Reference: ${payment.reference}.`,
+  });
+  const subFull = db.prepare('SELECT phone, email, tenant_id FROM subscribers WHERE id = ?').get(sub.id);
+  void dispatchEvent('payment_received', {
+    tenantId: subFull?.tenant_id || 1, subscriberId: sub.id, phone: subFull?.phone, email: subFull?.email,
+    name: sub.full_name, invoice: payment.invoice_id || '', amount: formatMoney(payment.amount_cents),
+    reference: payment.reference,
   });
 }

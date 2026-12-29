@@ -1,0 +1,521 @@
+export function createMigrator(database, nowFn) {
+const db = database;
+const now = nowFn;
+
+function tableExists(name) {
+  return Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+}
+
+function columnExists(table, column) {
+  try {
+    return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  } catch {
+    return false;
+  }
+}
+
+function addColumn(table, column, definition) {
+  if (tableExists(table) && !columnExists(table, column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+const MIGRATIONS = [
+  {
+    version: 1,
+    name: 'enterprise_core_and_default_tenant',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tenants (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL DEFAULT 'active',
+          subscription_plan TEXT NOT NULL DEFAULT 'starter',
+          subscription_expires_at TEXT,
+          max_subscribers INTEGER NOT NULL DEFAULT 500,
+          currency TEXT NOT NULL DEFAULT 'USD',
+          currency_symbol TEXT NOT NULL DEFAULT '$',
+          brand_name TEXT NOT NULL DEFAULT '',
+          brand_color TEXT NOT NULL DEFAULT '#2563eb',
+          brand_logo_url TEXT NOT NULL DEFAULT '',
+          ip_allowlist TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tenant_plans (
+          code TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          max_subscribers INTEGER NOT NULL,
+          max_branches INTEGER NOT NULL,
+          max_staff INTEGER NOT NULL,
+          price_cents INTEGER NOT NULL DEFAULT 0,
+          features TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE IF NOT EXISTS branches (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          code TEXT NOT NULL,
+          city TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          manager TEXT NOT NULL DEFAULT '',
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_branches_tenant_code ON branches(tenant_id, code);
+      `);
+      for (const t of ['users', 'plans', 'nas_devices', 'subscribers', 'invoices', 'payments',
+        'tickets', 'inventory_items', 'network_events', 'notifications', 'vouchers', 'ip_pools',
+        'announcements', 'radius_sessions']) {
+        addColumn(t, 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      }
+      addColumn('users', 'two_factor_enabled', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('users', 'two_factor_secret', 'TEXT');
+      addColumn('users', 'two_factor_backup_codes', 'TEXT NOT NULL DEFAULT "[]"');
+      addColumn('users', 'ip_allowlist', 'TEXT NOT NULL DEFAULT ""');
+      addColumn('users', 'failed_login_count', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('users', 'locked_until', 'TEXT');
+      addColumn('invoices', 'tax_rate_snapshot', 'REAL');
+      addColumn('invoices', 'discount_cents', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('invoices', 'currency', 'TEXT NOT NULL DEFAULT "USD"');
+      addColumn('subscribers', 'billing_currency', 'TEXT');
+      addColumn('plans', 'currency', 'TEXT NOT NULL DEFAULT "USD"');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS permissions (
+          role TEXT NOT NULL,
+          permission TEXT NOT NULL,
+          PRIMARY KEY (role, permission)
+        );
+        CREATE TABLE IF NOT EXISTS user_sessions (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          token_jti TEXT NOT NULL UNIQUE,
+          ip_address TEXT NOT NULL DEFAULT '',
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          revoked_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
+        CREATE TABLE IF NOT EXISTS login_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          username TEXT NOT NULL DEFAULT '',
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL,
+          ip_address TEXT NOT NULL DEFAULT '',
+          user_agent TEXT NOT NULL DEFAULT '',
+          reason TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+          token_hash TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL,
+          used_at TEXT,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare(`INSERT OR IGNORE INTO tenants
+        (id, name, slug, status, subscription_plan, subscription_expires_at, max_subscribers,
+         currency, currency_symbol, brand_name, created_at, updated_at)
+        VALUES (1, 'Northstar Fiber', 'northstar-fiber', 'active', 'enterprise', NULL, 100000,
+                'USD', '$', 'Northstar Fiber', ?, ?)`).run(now(), now());
+      db.prepare(`INSERT OR IGNORE INTO tenant_plans (code, name, max_subscribers, max_branches, max_staff, price_cents, features)
+        VALUES ('starter', 'Starter', 250, 2, 5, 9900, '["crm","billing","radius"]'),
+               ('growth', 'Growth', 2500, 10, 25, 29900, '["crm","billing","radius","mikrotik","olt","portal"]'),
+               ('enterprise', 'Enterprise', 100000, 100, 500, 99900, '["crm","billing","radius","mikrotik","olt","portal","saas","api"]')`).run();
+      const perms = {
+        admin: ['*'],
+        billing: ['subscribers.read', 'subscribers.write', 'plans.read', 'billing.read', 'billing.write', 'reports.read', 'portal.read', 'communications.write'],
+        support: ['subscribers.read', 'plans.read', 'billing.read', 'tickets.read', 'tickets.write', 'reports.read', 'portal.read', 'communications.write'],
+        technician: ['subscribers.read', 'plans.read', 'network.read', 'network.write', 'mikrotik.read', 'mikrotik.write', 'olt.read', 'olt.write', 'monitor.read', 'monitor.write', 'tickets.read', 'tickets.write'],
+        super_admin: ['*'],
+      };
+      const insertPerm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+      for (const [role, list] of Object.entries(perms)) for (const p of list) insertPerm.run(role, p);
+    },
+  },
+  {
+    version: 2,
+    name: 'mikrotik_automation',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS mikrotik_routers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          host TEXT NOT NULL,
+          api_port INTEGER NOT NULL DEFAULT 8728,
+          username TEXT NOT NULL,
+          secret_enc TEXT NOT NULL,
+          use_tls INTEGER NOT NULL DEFAULT 0,
+          nas_id INTEGER REFERENCES nas_devices(id) ON DELETE SET NULL,
+          branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+          status TEXT NOT NULL DEFAULT 'unknown',
+          version TEXT NOT NULL DEFAULT '',
+          cpu_load REAL,
+          memory_used INTEGER,
+          uptime_sec INTEGER,
+          last_seen_at TEXT,
+          last_error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS router_sync_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          router_id INTEGER NOT NULL REFERENCES mikrotik_routers(id) ON DELETE CASCADE,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          action TEXT NOT NULL,
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_router_sync_router ON router_sync_logs(router_id);
+        CREATE TABLE IF NOT EXISTS router_backups (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          router_id INTEGER NOT NULL REFERENCES mikrotik_routers(id) ON DELETE CASCADE,
+          filename TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          config_text TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 3,
+    name: 'olt_onu_management',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS olt_devices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          vendor TEXT NOT NULL,
+          model TEXT NOT NULL DEFAULT '',
+          host TEXT NOT NULL,
+          port INTEGER NOT NULL DEFAULT 23,
+          protocol TEXT NOT NULL DEFAULT 'telnet',
+          username TEXT NOT NULL,
+          secret_enc TEXT NOT NULL,
+          snmp_community TEXT NOT NULL DEFAULT '',
+          snmp_port INTEGER NOT NULL DEFAULT 161,
+          optical_oid_template TEXT NOT NULL DEFAULT '',
+          optical_scale REAL NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'unknown',
+          last_seen_at TEXT,
+          last_error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS onu_devices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          olt_id INTEGER NOT NULL REFERENCES olt_devices(id) ON DELETE CASCADE,
+          serial_no TEXT NOT NULL,
+          pon_slot INTEGER NOT NULL DEFAULT 0,
+          pon_port INTEGER NOT NULL DEFAULT 0,
+          ont_id INTEGER NOT NULL DEFAULT 0,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          status TEXT NOT NULL DEFAULT 'discovered',
+          rx_power_dbm REAL,
+          tx_power_dbm REAL,
+          last_seen_at TEXT,
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_onu_olt_serial ON onu_devices(olt_id, serial_no);
+        CREATE TABLE IF NOT EXISTS optical_alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          onu_id INTEGER NOT NULL REFERENCES onu_devices(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'warning',
+          value REAL,
+          message TEXT NOT NULL DEFAULT '',
+          acknowledged_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS fiber_faults (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          onu_id INTEGER REFERENCES onu_devices(id) ON DELETE SET NULL,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'major',
+          status TEXT NOT NULL DEFAULT 'open',
+          details TEXT NOT NULL DEFAULT '',
+          reported_at TEXT NOT NULL,
+          resolved_at TEXT
+        );
+      `);
+      addColumn('olt_devices', 'optical_oid_template', "TEXT NOT NULL DEFAULT ''");
+      addColumn('olt_devices', 'optical_scale', 'REAL NOT NULL DEFAULT 1');
+    },
+  },
+  {
+    version: 4,
+    name: 'network_monitoring',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS monitor_targets (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          host TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'router',
+          check_type TEXT NOT NULL DEFAULT 'tcp',
+          check_port INTEGER NOT NULL DEFAULT 80,
+          interval_sec INTEGER NOT NULL DEFAULT 60,
+          timeout_ms INTEGER NOT NULL DEFAULT 1500,
+          latency_warn_ms INTEGER NOT NULL DEFAULT 150,
+          loss_warn_pct REAL NOT NULL DEFAULT 10,
+          parent_id INTEGER REFERENCES monitor_targets(id) ON DELETE SET NULL,
+          nas_id INTEGER REFERENCES nas_devices(id) ON DELETE SET NULL,
+          router_id INTEGER REFERENCES mikrotik_routers(id) ON DELETE SET NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'unknown',
+          last_latency_ms REAL,
+          last_loss_pct REAL,
+          last_checked_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS monitor_samples (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          target_id INTEGER NOT NULL REFERENCES monitor_targets(id) ON DELETE CASCADE,
+          ok INTEGER NOT NULL,
+          latency_ms REAL,
+          checked_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_samples_target_time ON monitor_samples(target_id, checked_at);
+        CREATE TABLE IF NOT EXISTS network_incidents (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          target_id INTEGER REFERENCES monitor_targets(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'major',
+          status TEXT NOT NULL DEFAULT 'open',
+          cause TEXT NOT NULL DEFAULT '',
+          started_at TEXT NOT NULL,
+          resolved_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS topology_links (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          from_type TEXT NOT NULL,
+          from_id INTEGER NOT NULL,
+          to_type TEXT NOT NULL,
+          to_id INTEGER NOT NULL,
+          link_type TEXT NOT NULL DEFAULT 'ethernet',
+          capacity_mbps INTEGER,
+          status TEXT NOT NULL DEFAULT 'up'
+        );
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'enterprise_billing_and_gateways',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS currencies (
+          code TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          symbol TEXT NOT NULL,
+          rate_to_usd REAL NOT NULL DEFAULT 1,
+          active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS exchange_rates (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          base_code TEXT NOT NULL,
+          quote_code TEXT NOT NULL,
+          rate REAL NOT NULL,
+          effective_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS expenses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          category TEXT NOT NULL DEFAULT 'operations',
+          description TEXT NOT NULL,
+          amount_cents INTEGER NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'USD',
+          incurred_at TEXT NOT NULL,
+          reference TEXT NOT NULL DEFAULT '',
+          recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS gateway_transactions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          provider TEXT NOT NULL,
+          external_id TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+          amount_cents INTEGER NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'PKR',
+          status TEXT NOT NULL DEFAULT 'pending',
+          signature_valid INTEGER NOT NULL DEFAULT 0,
+          raw_payload TEXT NOT NULL DEFAULT '{}',
+          verified_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_provider_external ON gateway_transactions(provider, external_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_idempotency ON gateway_transactions(provider, idempotency_key);
+        CREATE TABLE IF NOT EXISTS reconciliation_entries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          gateway_transaction_id INTEGER NOT NULL REFERENCES gateway_transactions(id) ON DELETE CASCADE,
+          payment_id INTEGER REFERENCES payments(id) ON DELETE SET NULL,
+          status TEXT NOT NULL DEFAULT 'matched',
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS recurring_mandates (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          subscriber_id INTEGER NOT NULL REFERENCES subscribers(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL,
+          mandate_ref TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare(`INSERT OR IGNORE INTO currencies (code, name, symbol, rate_to_usd) VALUES
+        ('USD', 'US Dollar', '$', 1), ('PKR', 'Pakistani Rupee', 'Rs', 278),
+        ('EUR', 'Euro', '€', 0.92), ('GBP', 'British Pound', '£', 0.79),
+        ('AED', 'UAE Dirham', 'AED', 3.67)`).run();
+    },
+  },
+  {
+    version: 6,
+    name: 'communications_automation',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS communication_templates (
+          key TEXT PRIMARY KEY,
+          channel TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS message_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          channel TEXT NOT NULL,
+          template TEXT NOT NULL DEFAULT '',
+          destination TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'queued',
+          provider_message_id TEXT NOT NULL DEFAULT '',
+          error TEXT NOT NULL DEFAULT '',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          sent_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_message_logs_subscriber ON message_logs(subscriber_id);
+      `);
+      const tpl = db.prepare(`INSERT OR IGNORE INTO communication_templates (key, channel, subject, body, enabled, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?)`);
+      const ts = now();
+      tpl.run('payment_reminder', 'sms', 'Payment Reminder',
+        'Dear {{name}}, invoice {{invoice}} for {{amount}} is due on {{due_date}}. Pay online or at our office. {{org}}', ts);
+      tpl.run('service_expiry', 'whatsapp', 'Service Expiry Notice',
+        'Hello {{name}}! Your {{plan}} service expires on {{expiry_date}}. Renew to avoid interruption. {{org}}', ts);
+      tpl.run('disconnection', 'sms', 'Service Suspended',
+        'Dear {{name}}, your internet service has been suspended due to {{reason}}. Contact support to restore. {{org}}', ts);
+      tpl.run('reconnection', 'sms', 'Service Restored',
+        'Dear {{name}}, your internet service is active again. Thank you for choosing {{org}}.', ts);
+      tpl.run('complaint', 'email', 'Ticket Update: {{ticket}}',
+        'Hello {{name}}, ticket {{ticket}} status is now {{status}}. {{org}}', ts);
+      tpl.run('payment_received', 'sms', 'Payment Received',
+        'Thank you {{name}}! We received {{amount}} against {{invoice}}. Ref: {{reference}}. {{org}}', ts);
+    },
+  },
+  {
+    version: 7,
+    name: 'security_events',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS security_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          kind TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          ip_address TEXT NOT NULL DEFAULT '',
+          detail TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at);
+      `);
+    },
+  },
+  {
+    version: 8,
+    name: 'enterprise_permissions_and_templates',
+    up() {
+      const perm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+      for (const role of ['billing', 'support', 'technician']) perm.run(role, 'communications.read');
+      perm.run('billing', 'reports.write');
+      perm.run('admin', 'saas.write');
+      const tpl = db.prepare(`INSERT OR IGNORE INTO communication_templates (key, channel, subject, body, enabled, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?)`);
+      const ts = now();
+      tpl.run('quota_warning', 'sms', 'Data Usage Warning',
+        'Hello {{name}}, you have used {{reason}} of your monthly data allowance. {{org}}', ts);
+      tpl.run('quota_exceeded', 'sms', 'Fair Usage Limit Reached',
+        'Hello {{name}}, your monthly data allowance ({{reason}}) has been reached. Speed is now reduced until next cycle. {{org}}', ts);
+      tpl.run('password_reset', 'email', 'Password Reset Request',
+        'Hello {{name}}, use this one-time token to reset your ISP Suite password: {{reset_token}}. It expires in 30 minutes. {{org}}', ts);
+    },
+  },
+];
+
+function runMigrations() {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+  )`);
+  const applied = new Set(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
+  const results = [];
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.version)) continue;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      m.up();
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+        .run(m.version, m.name, now());
+      db.exec('COMMIT');
+      results.push({ version: m.version, name: m.name, status: 'applied' });
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw new Error(`Migration v${m.version} (${m.name}) failed: ${err.message}`);
+    }
+  }
+  return results;
+}
+
+function migrationStatus() {
+  const applied = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
+  return {
+    current_version: applied.length ? applied[applied.length - 1].version : 0,
+    latest_version: MIGRATIONS[MIGRATIONS.length - 1].version,
+    applied,
+  };
+}
+
+return { runMigrations, migrationStatus, tableExists, columnExists, addColumn, MIGRATIONS };
+}
