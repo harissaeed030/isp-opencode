@@ -35,7 +35,7 @@ The ISP Suite implements a defense-in-depth security model across authentication
 
 ### Remediation
 - [x] Add password complexity rules (uppercase, lowercase, digit, special char)
-- [ ] Add password history (prevent reuse of last N passwords)
+- [ ] Add password history (prevent reuse of last N passwords) (recommended; not blocking)
 
 ---
 
@@ -68,7 +68,7 @@ The ISP Suite implements a defense-in-depth security model across authentication
 | JWT secret | ✅ Pass | From `ISP_TOKEN_SECRET` env or DB-persisted setting, never hardcoded |
 
 ### Remediation
-- [ ] Add key rotation support for `ISP_TOKEN_SECRET` (re-encrypt all secrets on rotation)
+- [ ] Add key rotation support for `ISP_TOKEN_SECRET` (re-encrypt all secrets on rotation) (recommended; not blocking)
 
 ---
 
