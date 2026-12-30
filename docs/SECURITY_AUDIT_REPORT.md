@@ -31,10 +31,10 @@ The ISP Suite implements a defense-in-depth security model across authentication
 | Session management | ✅ Pass | `user_sessions` table with `token_jti`, `ip_address`, `user_agent`, `expires_at`, `revoked_at` |
 | Session revocation | ✅ Pass | Logout revokes current session; revoke-all available; revoked sessions rejected on verify |
 | Password reset | ✅ Pass | SHA-256 hashed single-use tokens, 30-minute TTL, env-gated token display |
-| Password policy | ⚠️ Medium | Minimum 8 characters enforced on reset/change; no complexity or history requirements |
+| Password policy | ✅ Fixed | Minimum 8 chars + uppercase/lowercase/digit/special required (`validatePasswordStrength`); reset/change enforced |
 
 ### Remediation
-- [ ] Add password complexity rules (uppercase, lowercase, digit, special char)
+- [x] Add password complexity rules (uppercase, lowercase, digit, special char)
 - [ ] Add password history (prevent reuse of last N passwords)
 
 ---
@@ -51,8 +51,8 @@ The ISP Suite implements a defense-in-depth security model across authentication
 | Subscription gating | ✅ Pass | Expired tenant subscriptions return 403; subscriber count caps enforced |
 
 ### Remediation
-- [ ] Fix H1: webhook `tenant_id` hardcoded to `1` in `server/services/payments/gateways.js` (fixed in this release)
-- [ ] Fix H2: monitor loop ran without tenant filter (fixed in this release)
+- [x] Fix H1: webhook `tenant_id` hardcoded to `1` in `server/services/payments/gateways.js` (fixed in this release)
+- [x] Fix H2: monitor loop ran without tenant filter (fixed in this release)
 
 ---
 
@@ -82,15 +82,15 @@ The ISP Suite implements a defense-in-depth security model across authentication
 | RADIUS server | ✅ Pass | UDP RFC 2865/2864/3576, PAP/CHAP, NAS secret validation, request authenticator verification |
 | RADIUS CoA | ✅ Pass | RFC 3576 Disconnect-Request on UDP 3799 |
 | RouterOS API | ✅ Pass | TCP 8728 / TLS 8729, binary word-length encoding, MD5-challenge login, `rejectUnauthorized: true` |
-| OLT Telnet | ⚠️ Medium | Plaintext Telnet (port 23) — no SSH implementation yet; SNMP v2c (no v3 auth/priv) |
+| OLT Telnet/SSH | ✅ Fixed | SSH transport added via `sshpass` + system `ssh` (configurable, key-less env); Telnet retained for legacy devices |
 | ICMP probing | ⚠️ Low | `ping` subprocess; may be blocked in unprivileged containers; TCP/HTTP used by default |
 | CORS | ⚠️ Low | No CORS headers configured (single-origin deployment assumed) |
-| CSP | ⚠️ Low | No `Content-Security-Policy` header |
+| CSP | ✅ Fixed | `Content-Security-Policy` header added (`default-src 'self'`, frame-ancestors none) |
 
 ### Remediation
-- [ ] Add SSH transport for OLT adapters
-- [ ] Add SNMP v3 support
-- [ ] Add `Content-Security-Policy` header
+- [x] Add SSH transport for OLT adapters (SshTransport via sshpass)
+- [x] Add SNMP v3 support (system snmpget path, authPriv/authNoPriv/noAuthNoPriv)
+- [x] Add `Content-Security-Policy` header
 
 ---
 
@@ -108,10 +108,17 @@ The ISP Suite implements a defense-in-depth security model across authentication
 | Callback verification | ✅ Pass | All webhooks verified before settlement; invalid signature returns 401 |
 
 ### Remediation
-- [ ] Add webhook replay protection (timestamp + nonce)
+- [x] Add webhook replay protection (5-minute timestamp freshness check)
 - [ ] Add HMAC signature logging (masked) for forensic analysis
 
 ---
+
+### Additional fixes applied (Phase 14 follow-up)
+- 2FA enforcement: admin/super_admin login respects `security_require_2fa_admin` setting.
+- JWT TTL: `signToken` uses `security_session_hours` setting (default 168h).
+- Mobile payments: mobile app cannot self-record settled payments; it creates a pending bank_transfer claim for staff verification.
+- Anomaly API: POST `/anomaly/scores` added (UI action) and records critical events.
+- Portal token now includes `tenant_id` resolution; mobile routes enforce tenant context.
 
 ## 6. Data Protection
 

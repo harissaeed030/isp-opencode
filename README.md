@@ -204,6 +204,28 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 - Granular permission matrix (`permissions` table) with wildcard support.
 - Security events log, rate limiting on API and auth endpoints, secure backup with AES-256-GCM encryption.
 
+### 24. AI Anomaly Detection
+- Statistical (z-score based) anomaly detection on subscriber bandwidth usage from RADIUS accounting octets.
+- Flags subscribers whose monthly usage deviates significantly from the mean (configurable z-score threshold, default 2.5σ).
+- Detects plan-cap exceeders (>120% of data cap) and multi-of-mean users (configurable multiplier, default 3x).
+- Severity levels: normal / warning / critical; anomaly events stored with audit trail and acknowledge workflow.
+- Settings: `anomaly_enabled`, `anomaly_z_threshold`, `anomaly_cap_multiplier`, `anomaly_auto_throttle`.
+
+### 25. SLA Management
+- SLA policies per plan or all plans with uptime guarantee %, penalty % and service credit cents.
+- SLA reports computed from monitor outage incidents (downtime minutes, uptime %).
+- Credit calculation for SLA breaches; one-click apply of service credits to subscriber balances.
+- Credit log with audit entries.
+
+### 26. Mobile App API
+- REST endpoints under `/api/mobile` for iOS/Android customer apps (authenticated via portal JWT).
+- Subscriber profile, daily usage history, invoices with PDF links, payment submission, support ticket creation.
+- Scoped to a single subscriber via `scope: 'portal'` token — same strict isolation as the customer portal.
+
+### 27. Advanced Feature Roadmap (Phase 14+)
+- AI/ML anomaly detection (shipped), TR-069 auto-provisioning, mobile app API (shipped), SLA management (shipped).
+- Multi-warehouse inventory, DNS/DHCP management, bandwidth shaping, email-to-ticket, WhatsApp chatbot, API rate plans.
+
 ---
 
 ## API Overview
@@ -237,6 +259,10 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Communications | `GET /communications/overview`, `GET /communications/templates`, `PUT /communications/templates/:key`, `GET /communications/messages`, `POST /communications/send`, `POST /communications/dispatch`, `POST /communications/retry` |
 | SaaS | `GET /saas/subscription`, `PUT /saas/branding`, `GET/POST /saas/branches`, `PUT/DELETE /saas/branches/:id`, `GET /saas/tenants`, `POST /saas/tenants`, `PUT /saas/tenants/:id`, `POST /saas/tenants/:id/staff` |
 | Security | `GET /security/overview`, `POST /security/2fa/setup`, `POST /security/2fa/enable`, `POST /security/2fa/disable`, `GET /security/sessions`, `DELETE /security/sessions/:jti`, `POST /security/sessions/revoke-all`, `GET /security/login-history`, `GET /security/events`, `PUT /security/policy`, `PUT /security/users/:id/ip-allowlist`, `GET /security/permissions`, `POST /security/password-reset/request`, `POST /security/password-reset/confirm` |
+| Anomaly | `GET /anomaly/scores`, `GET /anomaly/events`, `POST /anomaly/events/:id/acknowledge`, `GET/PUT /anomaly/settings` |
+| Mobile | `GET /mobile/me`, `GET /mobile/usage`, `GET /mobile/invoices`, `GET /mobile/invoices/:id/pdf`, `POST /mobile/payments`, `GET/POST /mobile/tickets`, `GET /mobile/profile` |
+| SLA | `GET/POST /sla/policies`, `GET /sla/report`, `GET /sla/credits`, `POST /sla/credits/apply`, `GET /sla/credit-log` |
+| Ops | `GET/POST/PUT/DELETE /ops/rate-plans`, `GET/POST/DELETE /ops/api-keys`, `GET/POST/PUT/DELETE /ops/dns`, `GET/POST/DELETE /ops/dhcp`, `GET/POST/PUT/DELETE /ops/shaping`, `GET/POST /ops/tr069`, `POST /ops/tr069/:id/provision`, `GET/POST/DELETE /ops/email-ticket-rules`, `POST /ops/email-ticket-rules/ingest`, `GET/POST/DELETE /ops/chatbot/intents`, `POST /ops/chatbot/reply` |
 
 Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
 
@@ -255,7 +281,8 @@ isp-suite/
 │                           Billing (invoices/payments/aging), Network (NAS/sessions/RADIUS),
 │                           Tickets, Reports, Settings, Portal, Inventory, Events,
 │                           Notifications, Vouchers, Quotas, IPAM, Announcements,
-│                           MikroTik, OLT, NetworkMonitor, EnterpriseBilling, Security
+│                           MikroTik, OLT, NetworkMonitor, EnterpriseBilling, Security,
+│                           Anomaly, SLA
 ├── server/
 │   ├── index.js            app factory, static dist serving, startup/shutdown
 │   ├── db.js               SQLite schema, settings, audit, scrypt hashing
@@ -264,17 +291,17 @@ isp-suite/
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
 │   ├── lib/pdf.js          dependency-free PDF report generator
 │   ├── lib/xlsx.js         dependency-free XLSX (OOXML) report generator
-│   ├── migrations.js       idempotent versioned schema migrations (v1–v8)
+│   ├── migrations.js       idempotent versioned schema migrations (v1–v9)
 │   ├── services/           billing.js, radius.js, notifications.js, dunning.js,
 │   │                       quotas.js, ipam.js, routeros.js, mikrotik.js, olt.js,
 │   │                       olt/adapters.js, snmp.js, monitoring.js, finance.js,
 │   │                       crypto.js, security.js, tenancy.js, communications.js,
-│   │                       payments/gateways.js
+│   │                       payments/gateways.js, anomaly.js, sla.js
 │   └── routes/             auth, dashboard, subscribers, plans, billing, network,
 │                           tickets, reports, settings, portal, inventory, events,
 │                           dunning, vouchers, quotas, ipam, announcements,
 │                           mikrotik, olt, monitoring, finance, payments-gateway,
-│                           communications, saas, security
+│                           communications, saas, security, anomaly, mobile, sla
 ├── scripts/                dev.mjs, seed.js, radius-test.js
 ├── tests/                  api.test.js, features.test.js, features3.test.js,
 │                           enterprise.test.js

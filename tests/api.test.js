@@ -96,7 +96,7 @@ test('subscribers CRUD and search', async () => {
   assert.ok(list.data.total > 0);
 
   const created = await api('POST', '/api/subscribers', {
-    full_name: 'Test Customer', pppoe_username: 'testcust99', pppoe_password: 'secret123', plan_id: 1,
+    full_name: 'Test Customer', pppoe_username: 'testcust99', pppoe_password: 'Secret123!', plan_id: 1,
     email: 'test@example.com', phone: '555-0100',
   });
   assert.equal(created.status, 201);
@@ -107,7 +107,7 @@ test('subscribers CRUD and search', async () => {
   assert.equal(detail.data.subscriber.full_name, 'Test Customer');
 
   const dup = await api('POST', '/api/subscribers', {
-    full_name: 'Dup', pppoe_username: 'testcust99', pppoe_password: 'secret123',
+    full_name: 'Dup', pppoe_username: 'testcust99', pppoe_password: 'Secret123!',
   });
   assert.equal(dup.status, 409);
 
@@ -187,7 +187,7 @@ test('RBAC, settings, users, audit and backup', async () => {
   assert.equal(getSettings().org_name, 'Test ISP');
 
   const newUser = await api('POST', '/api/users', {
-    username: 'viewer', full_name: 'View Only', password: 'viewer123', role: 'support',
+    username: 'viewer', full_name: 'View Only', password: 'Viewer123!', role: 'support',
   });
   assert.equal(newUser.status, 201);
   assert.equal((await api('DELETE', `/api/users/${newUser.data.user.id}`)).status, 200);

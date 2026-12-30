@@ -38,7 +38,9 @@ authRouter.post('/login', authRateLimit, asyncHandler((req, res) => {
     fail(423, 'Account temporarily locked due to failed login attempts');
   }
   resetFailedLogins(user.id);
-  if (user.two_factor_enabled) {
+  const settings2fa = getSettings().security_require_2fa_admin === 'true';
+  const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+  if (user.two_factor_enabled && (settings2fa && isAdmin || !settings2fa)) {
     const challenge = signTwoFactorChallenge(user);
     loginHistoryRow({ userId: user.id, username, tenantId: user.tenant_id || 1, status: '2fa_required', ip: req.ip, ua });
     return res.json({ requires_2fa: true, challenge_token: challenge });

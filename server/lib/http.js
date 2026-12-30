@@ -58,6 +58,14 @@ export function strVal(value, field, { max = 500, def = '', required = false } =
   return s;
 }
 
+export function validatePasswordStrength(password) {
+  if (password.length < 8) fail(400, 'Password must be at least 8 characters');
+  if (!/[A-Z]/.test(password)) fail(400, 'Password must contain an uppercase letter');
+  if (!/[a-z]/.test(password)) fail(400, 'Password must contain a lowercase letter');
+  if (!/[0-9]/.test(password)) fail(400, 'Password must contain a digit');
+  if (!/[^A-Za-z0-9]/.test(password)) fail(400, 'Password must contain a special character');
+}
+
 export function boolVal(value, def = 0) {
   if (value === undefined || value === null || value === '') return def;
   return value === true || value === 1 || value === '1' || value === 'true' ? 1 : 0;

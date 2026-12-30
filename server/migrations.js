@@ -1,24 +1,24 @@
 export function createMigrator(database, nowFn) {
-const db = database;
-const now = nowFn;
+  const db = database;
+  const now = nowFn;
 
-function tableExists(name) {
-  return Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
-}
-
-function columnExists(table, column) {
-  try {
-    return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
-  } catch {
-    return false;
+  function tableExists(name) {
+    return Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
   }
-}
 
-function addColumn(table, column, definition) {
-  if (tableExists(table) && !columnExists(table, column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  function columnExists(table, column) {
+    try {
+      return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+    } catch {
+      return false;
+    }
   }
-}
+
+  function addColumn(table, column, definition) {
+    if (tableExists(table) && !columnExists(table, column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
 
 const MIGRATIONS = [
   {
@@ -481,41 +481,180 @@ const MIGRATIONS = [
         'Hello {{name}}, use this one-time token to reset your ISP Suite password: {{reset_token}}. It expires in 30 minutes. {{org}}', ts);
     },
   },
+  {
+    version: 9,
+    name: 'phase14_advanced_features',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS anomaly_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          severity TEXT NOT NULL DEFAULT 'warning',
+          reason TEXT NOT NULL DEFAULT '',
+          z_score REAL NOT NULL DEFAULT 0,
+          used_gb REAL NOT NULL DEFAULT 0,
+          acknowledged INTEGER NOT NULL DEFAULT 0,
+          acknowledged_at TEXT,
+          acknowledged_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_anomaly_tenant_created ON anomaly_events(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_anomaly_subscriber ON anomaly_events(subscriber_id);
+
+        CREATE TABLE IF NOT EXISTS sla_policies (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+          uptime_guarantee REAL NOT NULL DEFAULT 99.9,
+          penalty_pct REAL NOT NULL DEFAULT 10,
+          credit_cents INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sla_tenant_plan ON sla_policies(tenant_id, plan_id);
+      `);
+    },
+  },
+  {
+    version: 10,
+    name: 'phase14b_ops_features',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS api_rate_plans (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+          burst_limit INTEGER NOT NULL DEFAULT 60,
+          monthly_quota INTEGER NOT NULL DEFAULT 100000,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS api_keys (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          rate_plan_id INTEGER REFERENCES api_rate_plans(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          key_hash TEXT NOT NULL UNIQUE,
+          key_prefix TEXT NOT NULL DEFAULT '',
+          active INTEGER NOT NULL DEFAULT 1,
+          last_used_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS dns_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          zone TEXT NOT NULL,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL DEFAULT 'A',
+          value TEXT NOT NULL,
+          ttl INTEGER NOT NULL DEFAULT 3600,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS dhcp_leases (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          pool_id INTEGER REFERENCES ip_pools(id) ON DELETE SET NULL,
+          mac_address TEXT NOT NULL DEFAULT '',
+          ip_address TEXT NOT NULL,
+          hostname TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active',
+          lease_start TEXT,
+          lease_end TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS shaping_rules (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          target_type TEXT NOT NULL DEFAULT 'plan',
+          target_id INTEGER,
+          download_kbps INTEGER NOT NULL DEFAULT 0,
+          upload_kbps INTEGER NOT NULL DEFAULT 0,
+          burst_kbps INTEGER NOT NULL DEFAULT 0,
+          priority INTEGER NOT NULL DEFAULT 5,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tr069_devices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          serial_number TEXT NOT NULL,
+          oui TEXT NOT NULL DEFAULT '',
+          product_class TEXT NOT NULL DEFAULT '',
+          manufacturer TEXT NOT NULL DEFAULT '',
+          connection_request_url TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          last_inform_at TEXT,
+          config_profile TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tr069_serial ON tr069_devices(serial_number);
+        CREATE TABLE IF NOT EXISTS email_ticket_rules (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          mailbox TEXT NOT NULL,
+          match_subject TEXT NOT NULL DEFAULT '',
+          default_category TEXT NOT NULL DEFAULT 'support',
+          default_priority TEXT NOT NULL DEFAULT 'medium',
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS chatbot_intents (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          intent TEXT NOT NULL,
+          pattern TEXT NOT NULL,
+          response TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+      `);
+      const ts = now();
+      const ins = db.prepare("INSERT OR IGNORE INTO chatbot_intents (id,tenant_id,intent,pattern,response,active,created_at) VALUES (?,?,?,?,?,?,?)");
+      ins.run(1,1,'greeting','hello|hi|salam','Assalam-o-Alaikum! ISP support mein khush amdeed. Aap balance, outage, ya ticket ke liye likh sakte hain.',1,ts);
+      ins.run(2,1,'balance','balance|bill|invoice','Apna balance check karne ke liye customer portal login karein ya apna account number bhejein.',1,ts);
+      ins.run(3,1,'outage','down|outage|not working|band','Humein afsos hai. Apna area/account number bhejein, hum issue check karte hain.',1,ts);
+      ins.run(4,1,'ticket','ticket|complaint|issue','Aapki complaint register karne ke liye apna account number aur masla likhein.',1,ts);
+    },
+  },
 ];
 
-function runMigrations() {
-  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    applied_at TEXT NOT NULL
-  )`);
-  const applied = new Set(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
-  const results = [];
-  for (const m of MIGRATIONS) {
-    if (applied.has(m.version)) continue;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      m.up();
-      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
-        .run(m.version, m.name, now());
-      db.exec('COMMIT');
-      results.push({ version: m.version, name: m.name, status: 'applied' });
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw new Error(`Migration v${m.version} (${m.name}) failed: ${err.message}`);
+  function runMigrations() {
+    db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    )`);
+    const applied = new Set(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
+    const results = [];
+    for (const m of MIGRATIONS) {
+      if (applied.has(m.version)) continue;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        m.up();
+        db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(m.version, m.name, now());
+        db.exec('COMMIT');
+        results.push({ version: m.version, name: m.name, status: 'applied' });
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw new Error(`Migration v${m.version} (${m.name}) failed: ${err.message}`);
+      }
     }
+    return results;
   }
-  return results;
-}
 
-function migrationStatus() {
-  const applied = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
-  return {
-    current_version: applied.length ? applied[applied.length - 1].version : 0,
-    latest_version: MIGRATIONS[MIGRATIONS.length - 1].version,
-    applied,
-  };
-}
+  function migrationStatus() {
+    const applied = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
+    return {
+      current_version: applied.length ? applied[applied.length - 1].version : 0,
+      latest_version: MIGRATIONS[MIGRATIONS.length - 1].version,
+      applied,
+    };
+  }
 
-return { runMigrations, migrationStatus, tableExists, columnExists, addColumn, MIGRATIONS };
+  return { runMigrations, migrationStatus, tableExists, columnExists, addColumn, MIGRATIONS };
 }
