@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity, BarChart3, Bell, Boxes, CreditCard, FileText, Gauge, LayoutDashboard, LogOut, Megaphone,
-  Menu, Moon, Network, Radio, Settings, ShieldCheck, Sun, Ticket, Users, Wifi, X, Zap,
+  Menu, Moon, Network, Radio, Settings, ShieldCheck, ShieldAlert, Sun, Ticket, Users, Wifi, X, Zap,
 } from 'lucide-react';
 import type { User } from '../types';
 
@@ -42,6 +42,8 @@ const NAV = [
     { id: 'network-monitor', label: 'Network Monitoring', icon: Activity },
     { id: 'enterprise-billing', label: 'Enterprise Billing', icon: CreditCard },
     { id: 'security', label: 'Security & 2FA', icon: ShieldCheck },
+    { id: 'anomaly', label: 'AI Anomaly Detection', icon: ShieldAlert },
+    { id: 'sla', label: 'SLA Management', icon: ShieldCheck },
   ]},
 ];
 
@@ -71,6 +73,8 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   'network-monitor': { title: 'Network Monitoring', sub: 'Probes, latency, loss, outages and topology' },
   'enterprise-billing': { title: 'Enterprise Billing', sub: 'Multi-currency revenue, expenses, P&L' },
   security: { title: 'Security & 2FA', sub: 'TOTP, sessions, login history, IP allowlist' },
+  anomaly: { title: 'AI Anomaly Detection', sub: 'Statistical bandwidth anomaly detection and fraud alerts' },
+  sla: { title: 'SLA Management', sub: 'Uptime guarantees, breach detection and service credits' },
 };
 
 export function Layout({ user, route, navigate, onLogout, children }: {

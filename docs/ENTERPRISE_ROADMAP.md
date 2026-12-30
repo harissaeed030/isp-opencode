@@ -86,6 +86,26 @@ Branch: `enterprise-upgrade` (based on `main` @ `154785e`). No merge or deployme
 ## Phase 13 — Testing & Quality
 - Backend integration tests for all modules, migration preservation test, payment security tests, mocked vendor/network tests, frontend helper + build checks, performance smoke script and security audit report.
 
+## Phase 14 — Advanced Feature Additions
+
+- **AI/ML Anomaly Detection**: Bandwidth usage spike detection, subscriber fraud pattern detection, auto-throttling recommendations, anomaly scoring per subscriber.
+- **Auto-Provisioning (TR-069)**: Zero-touch ONU/ONT provisioning via TR-069 CWMP protocol, device inform handling, parameter provisioning, firmware management.
+- **Mobile App API**: REST API endpoints for iOS/Android customer mobile app — auth, profile, usage, invoices, payments, tickets.
+- **SLA Management**: Uptime guarantees per subscriber/plan, penalty calculation, SLA breach reporting, service credit auto-application.
+- **Multi-warehouse Inventory**: Multiple stock locations, inter-branch transfers, stock reordering per warehouse.
+- **Advanced DNS/DHCP**: Integrated DNS zone management, DHCP pool management, lease tracking, DNS record provisioning per subscriber.
+- **Bandwidth Shaping**: Time-based quotas, burst scheduling profiles, fair queuing, off-peak/unlimited time windows.
+- **Email Ticketing**: IMAP/POP3 email-to-ticket conversion, email parsing, automatic ticket creation from customer emails.
+- **WhatsApp Chatbot**: Automated conversation flows, balance inquiry, bill payment, ticket status via WhatsApp.
+- **API Rate Plans**: Developer API keys, usage-based API billing, rate limiting per API key, API analytics dashboard.
+
+### Phase 14 Acceptance Criteria
+- Each feature has backend API + frontend UI or API-only surface
+- Backward compatible — all existing APIs unchanged
+- Database migrations are additive and idempotent
+- Tests added for each feature (mocked where external deps required)
+- TypeScript clean, build clean, all 42+ tests pass
+
 ## Known limitations (external dependencies)
 - Live RouterOS/OLT hardware, JazzCash/Easypaisa merchant accounts, WhatsApp Business/SMTP credentials are not available in this environment; adapters are verified against real protocol encoders and mocked/network-loopback endpoints, and must be validated against vendor devices/merchant sandbox before production use.
 - Outbound ICMP may be restricted in unprivileged containers; monitor probes use TCP/HTTP by default with optional ICMP where permitted.

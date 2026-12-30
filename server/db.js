@@ -390,6 +390,10 @@ export const DEFAULT_SETTINGS = {
   gateway_jazzcash_enabled: 'false',
   gateway_easypaisa_enabled: 'false',
   gateway_bank_transfer_enabled: 'false',
+  anomaly_enabled: 'true',
+  anomaly_z_threshold: '2.5',
+  anomaly_cap_multiplier: '3',
+  anomaly_auto_throttle: 'false',
 };
 
 export function getSettings() {

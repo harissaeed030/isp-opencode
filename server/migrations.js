@@ -481,6 +481,41 @@ const MIGRATIONS = [
         'Hello {{name}}, use this one-time token to reset your ISP Suite password: {{reset_token}}. It expires in 30 minutes. {{org}}', ts);
     },
   },
+  {
+    version: 9,
+    name: 'phase14_advanced_features',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS anomaly_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          subscriber_id INTEGER REFERENCES subscribers(id) ON DELETE SET NULL,
+          severity TEXT NOT NULL DEFAULT 'warning',
+          reason TEXT NOT NULL DEFAULT '',
+          z_score REAL NOT NULL DEFAULT 0,
+          used_gb REAL NOT NULL DEFAULT 0,
+          acknowledged INTEGER NOT NULL DEFAULT 0,
+          acknowledged_at TEXT,
+          acknowledged_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_anomaly_tenant_created ON anomaly_events(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_anomaly_subscriber ON anomaly_events(subscriber_id);
+
+        CREATE TABLE IF NOT EXISTS sla_policies (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+          uptime_guarantee REAL NOT NULL DEFAULT 99.9,
+          penalty_pct REAL NOT NULL DEFAULT 10,
+          credit_cents INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sla_tenant_plan ON sla_policies(tenant_id, plan_id);
+      `);
+    },
+  },
 ];
 
 function runMigrations() {

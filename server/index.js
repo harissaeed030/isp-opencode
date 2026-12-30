@@ -27,6 +27,9 @@ import { vouchersRouter } from './routes/vouchers.js';
 import { quotasRouter } from './routes/quotas.js';
 import { ipamRouter } from './routes/ipam.js';
 import { announcementsRouter } from './routes/announcements.js';
+import { anomalyRouter } from './routes/anomaly.js';
+import { mobileRouter } from './routes/mobile.js';
+import { slaRouter } from './routes/sla.js';
 import { securityRouter, passwordResetRouter } from './routes/security.js';
 import { mikrotikRouter } from './routes/mikrotik.js';
 import { oltRouter } from './routes/olt.js';
@@ -56,6 +59,7 @@ export function createApp(radiusEvents = []) {
   app.use('/api/public', publicStatusRouter);
   app.use('/api/gateways', gatewayWebhookRouter);
   app.use('/api/portal', portalRouter);
+  app.use('/api/mobile', mobileRouter);
   // Public password reset (no session required)
   app.use('/api', passwordResetRouter);
 
@@ -79,6 +83,8 @@ export function createApp(radiusEvents = []) {
   app.use('/api/quotas', quotasRouter);
   app.use('/api/ipam', ipamRouter);
   app.use('/api/announcements', announcementsRouter);
+  app.use('/api/anomaly', anomalyRouter);
+  app.use('/api/sla', slaRouter);
   app.use('/api/mikrotik', mikrotikRouter);
   app.use('/api/olt', oltRouter);
   app.use('/api/monitor', monitoringRouter);
