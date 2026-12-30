@@ -2,7 +2,7 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import { db, now, hashPassword, getSettings, setSetting, audit, DEFAULT_SETTINGS } from '../db.js';
 import { authRequired, adminOnly, publicUser, ROLES } from '../auth.js';
-import { asyncHandler, fail, strVal, intVal, enumVal, boolVal } from '../lib/http.js';
+import { asyncHandler, fail, strVal, intVal, enumVal, boolVal, validatePasswordStrength } from '../lib/http.js';
 import { seedDatabase } from '../seed.js';
 
 export const settingsRouter = Router();
@@ -36,7 +36,7 @@ settingsRouter.get('/users', adminOnly, asyncHandler((_req, res) => {
 settingsRouter.post('/users', adminOnly, asyncHandler((req, res) => {
   const username = strVal(req.body.username, 'username', { max: 60, required: true }).toLowerCase();
   const password = String(req.body.password || '');
-  if (password.length < 6) fail(400, 'Password must be at least 6 characters');
+  validatePasswordStrength(password);
   const role = enumVal(req.body.role, ROLES, 'role', 'support');
   if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) fail(409, 'Username already exists');
   const r = db.prepare(`INSERT INTO users (username, full_name, email, role, password_hash, active, created_at)

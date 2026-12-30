@@ -24,7 +24,12 @@ function tokenSecret() {
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 
-export function signToken(user, ttlSeconds = 60 * 60 * 24 * 7, opts = {}) {
+export function signToken(user, ttlSeconds = null, opts = {}) {
+  if (ttlSeconds === null) {
+    const s = getSettings();
+    ttlSeconds = Number(s.security_session_hours) || 168;
+    ttlSeconds = ttlSeconds * 3600;
+  }
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = b64url(JSON.stringify({
     sub: user.id,
@@ -152,7 +157,7 @@ export function verifyPortalToken(token) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (data.scope !== 'portal' || (data.exp && data.exp < Math.floor(Date.now() / 1000))) return null;
-    const sub = db.prepare('SELECT id, account_no, full_name, status FROM subscribers WHERE id = ?').get(data.sub);
+    const sub = db.prepare('SELECT id, account_no, full_name, status, tenant_id FROM subscribers WHERE id = ?').get(data.sub);
     return sub || null;
   } catch {
     return null;

@@ -188,13 +188,22 @@ function buildForm(provider, tx, cfg) {
   } };
 }
 
-/** Idempotent, signature-verified webhook settlement. */
+/** Idempotent, signature-verified webhook settlement with replay protection. */
 export function handleWebhook(provider, payload, userId = null) {
   if (!PROVIDERS.includes(provider)) fail(400, 'Unsupported provider');
   if (provider === 'bank_transfer' || provider === 'manual') fail(403, 'Manual/bank payments require staff verification');
   if (!verifyProviderSignature(provider, payload)) {
     audit(null, 'gateway.invalid_signature', 'gateway', provider, {}, '');
     fail(401, 'Invalid gateway signature');
+  }
+  // Replay protection: reject webhooks older than 5 minutes if a timestamp is present
+  const ts = payload.timestamp || payload.pp_TxnDateTime || payload.transactionDateTime || payload.created_at;
+  if (ts) {
+    const tsMs = Date.parse(String(ts));
+    if (!Number.isNaN(tsMs) && Date.now() - tsMs > 5 * 60 * 1000) {
+      audit(null, 'gateway.replay_old', 'gateway', provider, { timestamp: ts }, '');
+      fail(401, 'Webhook timestamp too old — possible replay attack');
+    }
   }
   const f = extractFields(provider, payload);
   if (!f.external_id || !f.amount_cents) fail(400, 'Missing transaction identifier or amount');

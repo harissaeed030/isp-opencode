@@ -44,6 +44,7 @@ const NAV = [
     { id: 'security', label: 'Security & 2FA', icon: ShieldCheck },
     { id: 'anomaly', label: 'AI Anomaly Detection', icon: ShieldAlert },
     { id: 'sla', label: 'SLA Management', icon: ShieldCheck },
+    { id: 'ops', label: 'Ops & Integrations', icon: Settings },
   ]},
 ];
 
@@ -75,6 +76,7 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   security: { title: 'Security & 2FA', sub: 'TOTP, sessions, login history, IP allowlist' },
   anomaly: { title: 'AI Anomaly Detection', sub: 'Statistical bandwidth anomaly detection and fraud alerts' },
   sla: { title: 'SLA Management', sub: 'Uptime guarantees, breach detection and service credits' },
+  ops: { title: 'Ops & Integrations', sub: 'DNS/DHCP, shaping, TR-069, API plans, email-to-ticket, chatbot' },
 };
 
 export function Layout({ user, route, navigate, onLogout, children }: {

@@ -1,4 +1,5 @@
 import dgram from 'node:dgram';
+import { execFile } from 'node:child_process';
 
 function berLength(len) {
   if (len < 0x80) return Buffer.from([len]);
@@ -16,6 +17,7 @@ function encodeInt(value) {
   let n = BigInt(value);
   const bytes = [];
   do { bytes.unshift(Number(n & 0xffn)); n >>= 8n; } while (n > 0n);
+  if (bytes.length === 0) bytes.push(0);
   if (bytes[0] & 0x80) bytes.unshift(0);
   return tlv(0x02, Buffer.from(bytes));
 }
@@ -41,95 +43,104 @@ function encodeString(s) {
   return tlv(0x04, Buffer.from(String(s), 'utf8'));
 }
 
-export function encodeSnmpPdu({ pduType = 0xa0, requestId, community, oids }) {
-  const varbinds = oids.map((oid) => Buffer.concat([encodeOid(oid), tlv(0x05, Buffer.alloc(0))]));
-  const pdu = Buffer.concat([
-    encodeInt(requestId), encodeInt(0), encodeInt(0),
-    tlv(0x30, Buffer.concat(varbinds)),
-  ]);
-  const msg = Buffer.concat([
-    encodeInt(2), encodeString(community), tlv(pduType, pdu),
-  ]);
-  return tlv(0x30, msg);
+function encodeNull() { return Buffer.from([0x05, 0x00]); }
+
+function decodeLength(buf, offset) {
+  const first = buf[offset];
+  if (first < 0x80) return { length: first, size: 1 };
+  const n = first & 0x7f;
+  let length = 0;
+  for (let i = 0; i < n; i++) length = (length << 8) | buf[offset + 1 + i];
+  return { length, size: 1 + n };
 }
 
-function readBer(buf, offset) {
-  if (offset + 2 > buf.length) throw new Error('Truncated BER element');
+function decodeTlv(buf, offset) {
   const type = buf[offset];
-  let len = buf[offset + 1];
-  let start = offset + 2;
-  if (len & 0x80) {
-    const n = len & 0x7f;
-    if (n === 0 || n > 4 || start + n > buf.length) throw new Error('Unsupported BER length');
-    len = 0;
-    for (let i = 0; i < n; i++) len = len * 256 + buf[start + i];
-    start += n;
-  }
-  if (start + len > buf.length) throw new Error('Truncated BER value');
-  return { type, value: buf.subarray(start, start + len), next: start + len };
+  const { length, size } = decodeLength(buf, offset + 1);
+  const start = offset + 1 + size;
+  return { type, length, start, end: start + length, value: buf.slice(start, start + length) };
+}
+
+function decodeInt(buf) {
+  let n = 0n;
+  for (const b of buf) n = (n << 8n) | BigInt(b);
+  const bits = BigInt(buf.length * 8);
+  const max = 1n << (bits - 1n);
+  if (n >= max) n -= 1n << bits;
+  return Number(n);
 }
 
 function decodeOid(buf) {
-  const parts = [];
   if (!buf.length) return '';
-  const first = buf[0];
-  parts.push(Math.floor(first / 40), first % 40);
-  let n = 0;
+  const parts = [Math.floor(buf[0] / 40), buf[0] % 40];
+  let value = 0;
   for (let i = 1; i < buf.length; i++) {
-    n = (n << 7) | (buf[i] & 0x7f);
-    if (!(buf[i] & 0x80)) { parts.push(n); n = 0; }
+    value = (value << 7) | (buf[i] & 0x7f);
+    if ((buf[i] & 0x80) === 0) { parts.push(value); value = 0; }
   }
   return parts.join('.');
 }
 
-function decodeValue(type, buf) {
-  switch (type) {
-    case 0x02: case 0x41: case 0x42: case 0x43: case 0x46: {
-      let n = 0n;
-      for (const b of buf) n = (n << 8n) | BigInt(b);
-      return Number(n);
-    }
-    case 0x04: return buf.toString('utf8');
-    case 0x06: return decodeOid(buf);
-    case 0x80: return 'noSuchObject';
-    case 0x81: return 'noSuchInstance';
-    case 0x82: return 'endOfMibView';
-    default: return buf.toString('hex');
+function decodeValue(tlvObj) {
+  switch (tlvObj.type) {
+    case 0x02: return decodeInt(tlvObj.value);
+    case 0x04: return tlvObj.value.toString('utf8');
+    case 0x05: return null;
+    case 0x06: return decodeOid(tlvObj.value);
+    case 0x40: return tlvObj.value.toString('hex'); // IpAddress
+    case 0x41: case 0x42: case 0x43: case 0x46: case 0x47: return decodeInt(tlvObj.value);
+    case 0x80: case 0x81: case 0x82: return null;
+    default: return tlvObj.value.toString('hex');
   }
 }
 
-export function decodeSnmpResponse(buf) {
-  const outer = readBer(buf, 0);
-  if (outer.type !== 0x30) throw new Error('Invalid SNMP message');
-  let el = readBer(outer.value, 0);
-  if (el.type !== 0x02) throw new Error('Invalid SNMP version');
-  el = readBer(outer.value, el.next);
-  if (el.type !== 0x04) throw new Error('Invalid SNMP community');
-  const community = el.value.toString('utf8');
-  el = readBer(outer.value, el.next);
-  if ((el.type & 0xf0) !== 0xa0) throw new Error('Invalid SNMP PDU');
-  let cur = readBer(el.value, 0);
-  if (cur.type !== 0x02) throw new Error('Invalid request-id');
-  const requestId = Number(BigInt('0x' + cur.value.toString('hex')));
-  cur = readBer(el.value, cur.next);
-  const errorStatus = Number(cur.value[0] || 0);
-  cur = readBer(el.value, cur.next);
-  const errorIndex = Number(cur.value[0] || 0);
-  cur = readBer(el.value, cur.next);
-  if (cur.type !== 0x30) throw new Error('Invalid varbind list');
+export function encodeSnmpPdu({ pduType = 0xa0, requestId = 1, community = 'public', version = 1, oids = [] }) {
+  const varbinds = oids.map((oid) => tlv(0x30, Buffer.concat([encodeOid(oid), encodeNull()])));
+  const pdu = tlv(pduType, Buffer.concat([
+    encodeInt(requestId),
+    encodeInt(0), // error-status
+    encodeInt(0), // error-index
+    tlv(0x30, Buffer.concat(varbinds)),
+  ]));
+  return tlv(0x30, Buffer.concat([
+    encodeInt(version),
+    encodeString(community),
+    pdu,
+  ]));
+}
+
+export function decodeSnmpResponse(buffer) {
+  const msg = decodeTlv(buffer, 0);
+  let off = msg.start;
+  const version = decodeTlv(buffer, off); off = version.end;
+  const community = decodeTlv(buffer, off); off = community.end;
+  const pdu = decodeTlv(buffer, off);
+  let p = pdu.start;
+  const requestId = decodeTlv(buffer, p); p = requestId.end;
+  const errorStatus = decodeTlv(buffer, p); p = errorStatus.end;
+  const errorIndex = decodeTlv(buffer, p); p = errorIndex.end;
+  const varbindList = decodeTlv(buffer, p);
+  p = varbindList.start;
   const varbinds = [];
-  let vb = readBer(cur.value, 0);
-  while (vb) {
-    const oidEl = readBer(cur.value, vb.next);
-    const valueEl = readBer(cur.value, oidEl.next);
-    varbinds.push({ oid: decodeOid(oidEl.value), type: valueEl.type,
-      value: decodeValue(valueEl.type, valueEl.value) });
-    vb = valueEl.next < cur.value.length ? readBer(cur.value, valueEl.next) : null;
+  while (p < varbindList.end) {
+    const vb = decodeTlv(buffer, p);
+    let inner = vb.start;
+    const oid = decodeTlv(buffer, inner); inner = oid.end;
+    const value = decodeTlv(buffer, inner);
+    varbinds.push({ oid: decodeOid(oid.value), value: decodeValue(value), type: value.type });
+    p = vb.end;
   }
-  return { community, requestId, errorStatus, errorIndex, varbinds };
+  return {
+    version: decodeInt(version.value),
+    community: community.value.toString('utf8'),
+    requestId: decodeInt(requestId.value),
+    errorStatus: decodeInt(errorStatus.value),
+    errorIndex: decodeInt(errorIndex.value),
+    varbinds,
+  };
 }
 
-export function snmpRequest({ host, port = 161, community = 'public', oids = [], pduType = 0xa0, timeoutMs = 2000 }) {
+function snmpV2cRequest({ host, port = 161, community = 'public', oids = [], pduType = 0xa0, timeoutMs = 2000 }) {
   const requestId = Math.floor(Math.random() * 2147483647);
   const packet = encodeSnmpPdu({ pduType, requestId, community, oids });
   const sock = dgram.createSocket('udp4');
@@ -148,6 +159,48 @@ export function snmpRequest({ host, port = 161, community = 'public', oids = [],
     sock.once('error', (err) => { clearTimeout(timer); sock.close(); reject(err); });
     sock.send(packet, port, host);
   });
+}
+
+function parseSnmpGetOutput(stdout) {
+  // Typical: iso.3.6.1.2.1.1.1.0 = STRING: "..."  or = INTEGER: 123
+  const lines = String(stdout).trim().split(/\r?\n/).filter(Boolean);
+  const varbinds = [];
+  for (const line of lines) {
+    const m = line.match(/^([^\s=]+)\s*=\s*([A-Za-z0-9-]+):\s*(.*)$/) || line.match(/^([^\s=]+)\s*=\s*(.*)$/);
+    if (!m) { varbinds.push({ oid: '', value: line, type: 0x04 }); continue; }
+    const oidRaw = m[1].replace(/^iso/, '1');
+    const rawVal = (m[3] ?? m[2] ?? '').trim().replace(/^"|"$/g, '');
+    const num = Number(rawVal);
+    varbinds.push({ oid: oidRaw, value: Number.isFinite(num) && rawVal !== '' && /^-?\d+(\.\d+)?$/.test(rawVal) ? num : rawVal, type: 0x04 });
+  }
+  return { varbinds };
+}
+
+function snmpV3Request({ host, port = 161, oids = [], timeoutMs = 2000, v3 = {} }) {
+  // Uses system snmpget (net-snmp). This provides real SNMPv3 support where available.
+  const bin = process.env.SNMPGET_PATH || 'snmpget';
+  const user = v3.username || 'snmpuser';
+  const level = v3.securityLevel || 'authPriv'; // noAuthNoPriv|authNoPriv|authPriv
+  const authProto = v3.authProtocol || 'SHA';
+  const privProto = v3.privProtocol || 'AES';
+  const authPass = v3.authPassword || '';
+  const privPass = v3.privPassword || '';
+  const args = ['-v3', '-l', level, '-u', user, '-t', String(Math.max(1, Math.ceil(timeoutMs / 1000))), '-r', '0'];
+  if (level !== 'noAuthNoPriv') args.push('-a', authProto, '-A', authPass);
+  if (level === 'authPriv') args.push('-x', privProto, '-X', privPass);
+  args.push(`${host}:${port}`, ...oids);
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { timeout: timeoutMs + 1000, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(stderr?.trim() || err.message || 'snmpget failed'));
+      resolve(parseSnmpGetOutput(stdout));
+    });
+  });
+}
+
+export function snmpRequest(opts) {
+  const version = Number(opts.version ?? 1); // 0=v1,1=v2c,3=v3
+  if (version === 3) return snmpV3Request(opts);
+  return snmpV2cRequest(opts);
 }
 
 export const snmpGet = (opts) => snmpRequest({ ...opts, pduType: 0xa0 });

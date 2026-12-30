@@ -38,6 +38,7 @@ import { gatewayRouter, gatewayWebhookRouter } from './routes/payments-gateway.j
 import { financeRouter } from './routes/finance.js';
 import { saasRouter } from './routes/saas.js';
 import { communicationsRouter } from './routes/communications.js';
+import { opsRouter } from './routes/ops.js';
 import { startMonitorLoop, stopMonitorLoop } from './services/monitoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -92,6 +93,7 @@ export function createApp(radiusEvents = []) {
   app.use('/api', financeRouter);
   app.use('/api/saas', saasRouter);
   app.use('/api/communications', communicationsRouter);
+  app.use('/api/ops', opsRouter);
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
 

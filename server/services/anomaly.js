@@ -107,13 +107,12 @@ export function getAnomalyScores(tenantId, period = null) {
   };
 }
 
-export function recordAnomalyEvent(tenantId, subscriberId, severity, reason, zScore, usedGb) {
+export function recordAnomalyEvent({ tenantId, subscriberId, severity, reason = '', zScore = 0, usedGb = 0 }) {
   const r = db.prepare(`INSERT INTO anomaly_events
-    (tenant_id, subscriber_id, severity, reason, z_score, used_gb, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    (tenant_id, subscriber_id, severity, reason, z_score, used_gb, acknowledged, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?)`)
     .run(tenantId, subscriberId, severity, reason, zScore, usedGb, now());
-  audit(null, 'anomaly.detected', 'subscriber', String(subscriberId),
-    { severity, reason, z_score: zScore, used_gb: usedGb }, '');
+  audit(null, 'anomaly.detected', 'subscriber', String(subscriberId), { severity, reason, z_score: zScore, used_gb: usedGb }, '');
   return db.prepare('SELECT * FROM anomaly_events WHERE id = ?').get(Number(r.lastInsertRowid));
 }
 

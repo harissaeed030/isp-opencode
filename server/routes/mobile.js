@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import { db, now, audit } from '../db.js';
 import { portalRequired } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, moneyVal, enumVal } from '../lib/http.js';
@@ -16,6 +17,12 @@ import { asyncHandler, fail, intVal, strVal, moneyVal, enumVal } from '../lib/ht
 
 export const mobileRouter = Router();
 mobileRouter.use(portalRequired);
+
+// Ensure tenant context for portal-authenticated mobile requests
+mobileRouter.use((req, _res, next) => {
+  if (req.portalSubscriber) req.tenantId = req.portalSubscriber.tenant_id || 1;
+  next();
+});
 
 mobileRouter.get('/me', asyncHandler((req, res) => {
   const sub = req.portalSubscriber;
@@ -104,16 +111,16 @@ mobileRouter.post('/payments', asyncHandler((req, res) => {
   if (!sub) return res.status(401).json({ error: 'Portal session required' });
 
   const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
-  const method = strVal(req.body.method, 'method', { max: 40, def: 'online' });
+  // Mobile can only submit a bank-transfer claim for staff verification.
+  // It must NOT self-record settled payments (security/audit rule).
   const reference = strVal(req.body.reference, 'reference', { max: 120, def: 'mobile-app' });
-
-  const r = db.prepare(`INSERT INTO payments
-    (reference, subscriber_id, amount_cents, method, reference_no, received_at, recorded_by, notes, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
-    .run(`MOB-${Date.now()}`, sub.id, amountCents, method, reference, now(), 'Mobile app payment', now());
-
-  audit(null, 'mobile.payment', 'payment', Number(r.lastInsertRowid), { subscriber_id: sub.id, amount_cents: amountCents }, '');
-  res.status(201).json({ ok: true, payment_id: Number(r.lastInsertRowid) });
+  const extId = `MOB-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const r = db.prepare(`INSERT INTO gateway_transactions
+    (tenant_id, subscriber_id, provider, external_id, amount_cents, currency, status, notes, created_at, updated_at)
+    VALUES (?, ?, 'bank_transfer', ?, ?, 'PKR', 'pending', ?, ?, ?)`)
+    .run(req.tenantId, sub.id, extId, amountCents, `Mobile claim: ${reference}`, now(), now());
+  audit(null, 'mobile.payment_claim', 'gateway_transaction', Number(r.lastInsertRowid), { subscriber_id: sub.id, amount_cents: amountCents }, '');
+  res.status(201).json({ ok: true, transaction_id: Number(r.lastInsertRowid), status: 'pending', message: 'Payment claim submitted for staff verification.' });
 }));
 
 mobileRouter.get('/tickets', asyncHandler((req, res) => {

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db, now, hashPassword, verifyPassword, setSetting, getSettings, audit } from '../db.js';
 import { authRequired, adminOnly, publicUser } from '../auth.js';
-import { asyncHandler, fail, strVal, intVal, requireFields, boolVal } from '../lib/http.js';
+import { asyncHandler, fail, strVal, intVal, requireFields, boolVal, validatePasswordStrength } from '../lib/http.js';
 import {
   generateTotpSecret, verifyTotp, generateBackupCodes, safeEqual,
 } from '../services/crypto.js';
@@ -152,7 +152,7 @@ passwordResetRouter.post('/security/password-reset/request', authRateLimit, asyn
 passwordResetRouter.post('/security/password-reset/confirm', authRateLimit, asyncHandler((req, res) => {
   requireFields(req.body, ['reset_token', 'new_password']);
   const pw = String(req.body.new_password);
-  if (pw.length < 8) fail(400, 'New password must be at least 8 characters');
+  validatePasswordStrength(pw);
   const userId = consumePasswordResetToken(strVal(req.body.reset_token, 'reset_token', { max: 200, required: true }));
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), userId);

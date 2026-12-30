@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { execFile } from 'node:child_process';
 import { decryptSecret } from '../crypto.js';
 import { snmpGet } from '../snmp.js';
 
@@ -179,6 +180,46 @@ export class TelnetTransport {
   }
 }
 
+/** SSH CLI transport using the system `ssh` command (password via sshpass). */
+export class SshTransport {
+  constructor({ host, port = 22, username, password, timeoutMs = 8000, prompt = /[>#]\s*$/ }) {
+    Object.assign(this, { host, port, username, password, timeoutMs, prompt });
+  }
+
+  async run(command) {
+    const sshpass = process.env.OLT_SSHPASS_PATH || 'sshpass';
+    const args = [
+      '-p', this.password,
+      '-o', 'StrictHostKeyChecking=no',
+      '-o', 'UserKnownHostsFile=/dev/null',
+      '-o', `ConnectTimeout=${Math.max(1, Math.ceil(this.timeoutMs / 1000))}`,
+      `-P${this.port}`,
+      `${this.username}@${this.host}`,
+      command,
+    ];
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { child.kill(); reject(new Error('OLT SSH timeout')); }, this.timeoutMs);
+      let stdout = '';
+      let stderr = '';
+      const child = execFile(sshpass, args, { encoding: 'utf8', maxBuffer: 1024 * 1024 }, (err, out, errOut) => {
+        clearTimeout(timer);
+        if (err) { reject(new Error(errOut || err.message || 'SSH command failed')); return; }
+        stdout = out || '';
+        stderr = errOut || '';
+      });
+      child.on('error', (err) => { clearTimeout(timer); reject(new Error(`SSH transport error: ${err.message}`)); });
+      // Resolve on process exit (sshpass exits after command completes)
+      child.on('exit', () => {
+        // Strip the echoed command line from output
+        const lines = stdout.split(/\r?\n/).filter((l) => !l.trim().startsWith(command) && l.trim());
+        resolve(lines.join('\n'));
+      });
+    });
+  }
+
+  close() { /* sshpass is stateless per command */ }
+}
+
 /** Capability-aware OLT adapter. Transport can be injected for tests/mocks. */
 export function createOltAdapter(device, transport = null) {
   const vendor = String(device.vendor || '').toLowerCase();
@@ -186,11 +227,9 @@ export function createOltAdapter(device, transport = null) {
   if (!caps) throw new Error(`Unsupported OLT vendor: ${device.vendor}`);
   const cmd = COMMANDS[vendor];
   const password = decryptSecret(device.secret_enc);
-  const cli = transport || new TelnetTransport({
-    host: device.host, port: device.port,
-    username: device.username, password,
-    prompt: vendor === 'huawei' ? /[>#]\s*$/ : /[>#]\s*$/,
-  });
+  const cli = transport || (device.protocol === 'ssh'
+    ? new SshTransport({ host: device.host, port: device.port, username: device.username, password, prompt: /[>#]\s*$/ })
+    : new TelnetTransport({ host: device.host, port: device.port, username: device.username, password, prompt: /[>#]\s*$/ }));
 
   const requireCap = (name) => { if (!caps[name]) throw new Error(`${vendor} adapter does not support ${name}`); };
 

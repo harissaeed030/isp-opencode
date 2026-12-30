@@ -28,6 +28,7 @@ import EnterpriseBilling from './pages/EnterpriseBilling';
 import Security from './pages/Security';
 import Anomaly from './pages/Anomaly';
 import SLA from './pages/SLA';
+import Ops from './pages/Ops';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -103,6 +104,7 @@ export default function App() {
       case 'security': return <Security user={user} />;
       case 'anomaly': return <Anomaly />;
       case 'sla': return <SLA />;
+    case 'ops': return <Ops />;
       case 'settings': return <Settings user={user} />;
       default: return <Dashboard navigate={navigate} />;
     }

@@ -262,6 +262,7 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Anomaly | `GET /anomaly/scores`, `GET /anomaly/events`, `POST /anomaly/events/:id/acknowledge`, `GET/PUT /anomaly/settings` |
 | Mobile | `GET /mobile/me`, `GET /mobile/usage`, `GET /mobile/invoices`, `GET /mobile/invoices/:id/pdf`, `POST /mobile/payments`, `GET/POST /mobile/tickets`, `GET /mobile/profile` |
 | SLA | `GET/POST /sla/policies`, `GET /sla/report`, `GET /sla/credits`, `POST /sla/credits/apply`, `GET /sla/credit-log` |
+| Ops | `GET/POST/PUT/DELETE /ops/rate-plans`, `GET/POST/DELETE /ops/api-keys`, `GET/POST/PUT/DELETE /ops/dns`, `GET/POST/DELETE /ops/dhcp`, `GET/POST/PUT/DELETE /ops/shaping`, `GET/POST /ops/tr069`, `POST /ops/tr069/:id/provision`, `GET/POST/DELETE /ops/email-ticket-rules`, `POST /ops/email-ticket-rules/ingest`, `GET/POST/DELETE /ops/chatbot/intents`, `POST /ops/chatbot/reply` |
 
 Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
 

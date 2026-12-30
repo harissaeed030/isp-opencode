@@ -17,6 +17,18 @@ anomalyRouter.get('/scores', asyncHandler((req, res) => {
   res.json(result);
 }));
 
+// Run detection (same as scores but semantically an action; records critical events)
+anomalyRouter.post('/scores', asyncHandler((req, res) => {
+  const period = strVal(req.body?.period, 'period', { max: 7 }) || new Date().toISOString().slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(period)) fail(400, 'period must be YYYY-MM');
+  const result = getAnomalyScores(req.tenantId, period);
+  // Auto-record critical anomalies
+  for (const a of result.anomalies.filter((x) => x.severity === 'critical')) {
+    recordAnomalyEvent({ tenantId: req.tenantId, subscriberId: a.subscriber_id, severity: a.severity, reason: a.reason, zScore: a.z_score, usedGb: a.used_gb });
+  }
+  res.json(result);
+}));
+
 anomalyRouter.get('/events', asyncHandler((req, res) => {
   const { page, limit, offset } = paginate(req, 50);
   const severity = strVal(req.query.severity, 'severity', { max: 20 });

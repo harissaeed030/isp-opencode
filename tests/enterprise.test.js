@@ -104,8 +104,8 @@ test('multi-tenant - create second tenant and verify isolation', async () => {
   // Create a super_admin user to test tenant management
   db.prepare(`INSERT INTO users (username, password_hash, full_name, email, role, active, tenant_id, created_at)
     VALUES (?, ?, ?, ?, 'super_admin', 1, 1, ?)`)
-    .run('superadmin', hashPassword('superadmin123'), 'Super Admin', 'super@test.iso', now());
-  const superToken = (await api('POST', '/api/auth/login', { username: 'superadmin', password: 'superadmin123' })).data.token;
+    .run('superadmin', hashPassword('Superadmin123!'), 'Super Admin', 'super@test.iso', now());
+  const superToken = (await api('POST', '/api/auth/login', { username: 'superadmin', password: 'Superadmin123!' })).data.token;
 
   // Create a second tenant via API (super admin required)
   const created = await api('POST', '/api/saas/tenants', {
