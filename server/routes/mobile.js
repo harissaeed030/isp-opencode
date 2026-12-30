@@ -116,9 +116,9 @@ mobileRouter.post('/payments', asyncHandler((req, res) => {
   const reference = strVal(req.body.reference, 'reference', { max: 120, def: 'mobile-app' });
   const extId = `MOB-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const r = db.prepare(`INSERT INTO gateway_transactions
-    (tenant_id, subscriber_id, provider, external_id, amount_cents, currency, status, notes, created_at, updated_at)
-    VALUES (?, ?, 'bank_transfer', ?, ?, 'PKR', 'pending', ?, ?, ?)`)
-    .run(req.tenantId, sub.id, extId, amountCents, `Mobile claim: ${reference}`, now(), now());
+    (tenant_id, subscriber_id, provider, external_id, idempotency_key, amount_cents, currency, status, signature_valid, raw_payload, verified_at, created_at, updated_at)
+    VALUES (?, ?, 'bank_transfer', ?, ?, ?, 'PKR', 'pending', 0, ?, NULL, ?, ?)`)
+    .run(req.tenantId, sub.id, extId, extId, amountCents, JSON.stringify({ source: 'mobile', reference, subscriber_id: sub.id }), now(), now());
   audit(null, 'mobile.payment_claim', 'gateway_transaction', Number(r.lastInsertRowid), { subscriber_id: sub.id, amount_cents: amountCents }, '');
   res.status(201).json({ ok: true, transaction_id: Number(r.lastInsertRowid), status: 'pending', message: 'Payment claim submitted for staff verification.' });
 }));

@@ -43,7 +43,7 @@ export function getAnomalyScores(tenantId, period = null) {
     FROM subscribers s
     LEFT JOIN plans p ON p.id = s.plan_id
     LEFT JOIN radius_sessions rs ON rs.subscriber_id = s.id
-      AND rs.checked_at >= ? AND rs.checked_at < ?
+      AND rs.start_time >= ? AND rs.start_time < ?
     WHERE s.tenant_id = ? AND s.status = 'active'
     GROUP BY s.id, s.account_no, s.full_name, s.plan_id, p.name, p.data_cap_gb
   `).all(since, until, tenantId);
