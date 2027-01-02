@@ -83,8 +83,8 @@ and what remains intentionally out of scope or blocked on external systems/appro
 - **Cross-tenant global unique keys**: `plans.code`, subscriber `account_no` and usernames remain
   globally unique by schema design; conflicts return clear 409 responses rather than being silently
   allowed. Per-tenant uniqueness would require a future table rebuild migration.
-- **Pre-existing date-sensitive test**: `tests/features3.test.js` FUP test fails near month start
-  (including 2027-01-02) because seeded RADIUS sessions are relative to the current date. Reproduced
-  on unmodified `main`; not caused by this branch.
+- **Date-sensitive FUP test (resolved)**: seeded RADIUS sessions are now clamped to the current
+  billing month in `server/seed.js`, so quota evaluation has current-period usage and the FUP test
+  passes on any calendar date (full suite 72/72).
 - **Demo credentials** must be changed/removed before real production exposure; no secret rotation
   or deployment was performed.

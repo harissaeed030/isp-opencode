@@ -13,17 +13,17 @@ Branch: `feature/autonomous-phase-15` (from `main` `4ec2cfd`)
 | KB + search tests | `node --test tests/kb.test.js` | 5/5 pass |
 | Production/health tests | `node --test tests/production.test.js` | 3/3 pass |
 | Tenant isolation tests | `node --test tests/tenant_isolation.test.js` | 9/9 pass |
-| Full suite | `node --test tests/*.test.js` | 72 tests: **71 pass, 1 fail** (pre-existing date-sensitive FUP test) |
+| Full suite | `node --test tests/*.test.js` | **72/72 pass** |
 | Migration status | `node -e "import('./server/db.js').then(m => console.log(m.migrationStatus()))"` | latest = 15; idempotent re-run applies 0 |
 
-### Known Failure (Pre-existing, Not Caused by This Branch)
+### Date-Sensitive FUP Test — Fixed
 
 `tests/features3.test.js` → “FUP usage quotas, evaluation, overrides and RADIUS throttling”
-fails on `assert.ok(db.prepare('SELECT COUNT(*) AS c FROM quota_alerts').get().c > 0)`.
-The seeded RADIUS sessions that drive quota evaluation are relative to the current date; near the
-start of a month (2027-01-02 in this environment) the evaluation window contains no usage, so no
-alerts are generated. This was independently reproduced on unmodified `main`. The test was not
-weakened or deleted; it is reported honestly here.
+previously failed near month start because seeded RADIUS sessions could all land in the previous
+month, leaving the current billing period with zero usage and no quota alerts. This was reproduced
+on unmodified `main`. Fixed in `server/seed.js` by clamping demo session start times into the
+current billing month; the test was not weakened or deleted and now passes, bringing the full
+suite to 72/72.
 
 ## Delivered on This Branch
 
@@ -94,3 +94,9 @@ weakened or deleted; it is reported honestly here.
   creating a conflicting value returns 409. Converting to per-tenant uniqueness needs a future
   table-rebuild migration.
 - No production deployment, secret rotation, destructive data action, or PR merge was performed.
+
+## Post-Audit Fix
+
+- `server/seed.js`: demo RADIUS session timestamps are clamped to the current billing month so
+  FUP/quota evaluation always has current-period usage regardless of calendar date. Full suite now
+  passes 72/72.

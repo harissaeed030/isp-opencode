@@ -38,7 +38,7 @@ Additional demo accounts:
 
 ```bash
 corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
-corepack pnpm test      # 72 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT, tenant isolation, AI agents/forecasts, knowledge base, search, health/logging)
+corepack pnpm test      # 72 integration tests — 72/72 passing (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT, tenant isolation, AI agents/forecasts, knowledge base, search, health/logging)
 corepack pnpm exec tsc -p client/tsconfig.json --noEmit  # client typecheck
 corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
 corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
@@ -354,6 +354,6 @@ isp-suite/
 - For production deployments set `ISP_TOKEN_SECRET` to a strong random value, place the server behind TLS, and restrict UDP ports 1812/1813/3799 and the NAS shared secrets to trusted networks.
 - RADIUS configuration files exported from this app are compatible with FreeRADIUS 3.x clients/authorization sections; NAS equipment should be configured with the shared secret stored in **NAS Devices**.
 - Enterprise adapters (MikroTik RouterOS, OLT Telnet/SNMP, TR-069 ACS, JazzCash/Easypaisa, WhatsApp/SMS/SMTP, AI provider) require external credentials/accounts. Validate against vendor sandboxes before production use. No secrets are stored in source code — all are read from environment variables. TR-069 provisioning stores a profile and status only; it does not push configuration to an ACS.
-- Pre-existing test note: `tests/features3.test.js` FUP test is date-sensitive near the start of a month and was independently reproduced on unmodified `main`; 71/72 tests pass on 2027-01-02.
+- Seed data note: demo RADIUS sessions are clamped into the current billing month so FUP/quota views and the FUP integration test remain deterministic on the first days of a month (this fixed the previously date-sensitive `tests/features3.test.js` test).
 - See `docs/AUTONOMOUS_COMPLETION_AUDIT.md` for latest verification results, `docs/PRODUCTION_READINESS_REPORT.md` for readiness status, `docs/MASTER_IMPLEMENTATION_ROADMAP.md` for phase status, and `docs/DEPLOYMENT.md` / `docs/OPERATIONS_RUNBOOK.md` for production operations.
 - Database migrations are idempotent and backward-compatible (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`). Existing production data is preserved on upgrade — no demo reseed occurs automatically.

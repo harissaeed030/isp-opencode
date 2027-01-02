@@ -8,8 +8,7 @@ readiness + AI/KB/search). Multi-warehouse Phase 14.5 is tracked separately on o
 
 **Ready for staging / controlled pilot; not declared fully production-live.**
 
-The application builds, typechecks, and passes 71 of 72 automated tests; the single failure is a
-pre-existing month-boundary date flake reproduced on unmodified `main`. Core security controls
+The application builds, typechecks, and passes 72/72 automated tests. Core security controls
 (tenant isolation, secret handling, RBAC, health probes, structured logging, backups) are in place.
 Live external integrations and deployment actions remain dependent on credentials, infrastructure,
 and explicit human approval.
@@ -19,7 +18,7 @@ and explicit human approval.
 | Area | Status | Notes |
 | --- | --- | --- |
 | Build & typecheck | Pass | `tsc -p client/tsconfig.json --noEmit`, `pnpm build` |
-| Automated tests | 71/72 pass | FUP date-sensitive flake documented in `AUTONOMOUS_COMPLETION_AUDIT.md` |
+| Automated tests | 72/72 pass | Includes date-robust seed fix for FUP test |
 | Database migrations | Pass | Idempotent v1–v15; re-run applies 0; backward-compatible additive migrations |
 | Tenant isolation | Pass | Dedicated 9-test suite across legacy + new modules |
 | Secret management | Pass | Settings API masks/never returns secrets; env-only provider/payment/comms keys; logger redaction |
@@ -42,7 +41,7 @@ and explicit human approval.
 4. Configure and validate external integrations in vendor sandboxes/real equipment (payments, SMS/WhatsApp/email, MikroTik/OLT/SNMP, ACS if used).
 5. Decide AI provider: keep `local` (no external data egress) or configure `ISP_AI_API_KEY`/model/base URL and review data-sharing policy; budgets are env-configurable.
 6. Schedule off-host database backups and test restore on a copy; monitor `/api/health/ready`.
-7. Run the pre-existing FUP test suite at a fixed/seeded date (or stabilize its seed) to confirm the date flake is resolved.
+7. ~~Stabilize the date-sensitive FUP seed~~ — resolved: seeded sessions are clamped to the current billing month.
 8. Perform load testing and browser-based UI QA on target infrastructure.
 9. Review the global-unique-key limitation (`plans.code`, `account_no`, usernames) against SaaS plans.
 10. Obtain human approval before any deployment, secret rotation, or merge.

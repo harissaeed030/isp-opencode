@@ -25,7 +25,7 @@ requires external credentials/devices for live use; **Pending merge** = on anoth
 | Inventory | CPE stock catalog, assignments/returns, low-stock, CSV | Done | `server/routes/inventory.js` |
 | Multi-warehouse inventory | Warehouses, per-warehouse stock, movements ledger, serial registry, transfers, UI | Pending merge | Open PR #2 (`feature/phase-14.5-multi-warehouse-inventory`); 10/10 tests on that branch |
 | Vouchers | Hotspot voucher generation/revoke/export | Done | `server/routes/vouchers.js` |
-| FUP / Quotas | Period usage, alerts, overrides, evaluation, throttling | Done | `server/services/quotas.js`; one pre-existing date-sensitive test flake (see audit) |
+| FUP / Quotas | Period usage, alerts, overrides, evaluation, throttling | Done | `server/services/quotas.js`; seeded sessions clamped to current month so test is date-robust |
 | IPAM | Pools, allocations, release, export | Done | `server/services/ipam.js` |
 | Announcements | Targeted broadcasts, preview | Done | `server/routes/announcements.js` |
 | MikroTik | RouterOS connection test, PPPoE provisioning, queues, health, backups, logs | Partial/External | `server/services/mikrotik.js`; live RouterOS device required |
