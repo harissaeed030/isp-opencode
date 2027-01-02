@@ -44,6 +44,9 @@ requires external credentials/devices for live use; **Deferred** = not implement
 | Security headers / health | CSP/security headers, `/api/health`, `/live`, `/ready` | Done | `server/index.js`, `tests/production.test.js` |
 | Observability | Structured JSON logging, `X-Request-Id`, recursive secret redaction | Done | `server/lib/logger.js`, `tests/production.test.js` |
 | DevOps | Dockerfile (non-root), docker-compose, `.dockerignore`, GitHub Actions CI, deployment/runbook docs | Done | Build/image not executed here (no Docker daemon verification claimed) |
-| Backups | Secret-safe settings, tenant-scoped backup export, super-admin restore/reset | Done | `tests/tenant_isolation.test.js` |
-| Migrations | Idempotent versioned migrations v1–v15 | Done | `tests/phase14_5.test.js` v11, `tests/tenant_isolation.test.js` v12, `tests/kb.test.js`/`tests/ai.test.js` v13+; migration smoke in CI |
+| Backups | Secret-safe settings, credential-redacted tenant export, tamper-checked scoped restore | Done | `tests/tenant_isolation.test.js`, `tests/phase15_security.test.js` |
+| External REST API | `/api/v1` tenant-scoped read API, hashed API keys, rate plans/quotas/429, usage analytics | Done | `server/services/api-platform.js`, `server/routes/public-api.js`, `tests/phase15_security.test.js` |
+| Password security | Strength + history, atomic reset-token consumption, no account enumeration | Done | Migrations v16, `tests/phase15_security.test.js` |
+| Secrets in JSON | NAS RADIUS secrets, PPPoE passwords, staff hashes redacted from API responses | Done | `tests/phase15_security.test.js` |
+| Migrations | Idempotent versioned migrations v1–v17 | Done | `tests/phase14_5.test.js` v11, `tests/tenant_isolation.test.js` v12, `tests/kb.test.js`/`tests/ai.test.js` v13+; migration smoke in CI |
 | UI/UX | Sidebar navigation (including Warehouse section), AI/KB/warehouse pages, theme toggle, toast/modal primitives, portal Help tab | Done | Client `tsc --noEmit` + `pnpm build` |

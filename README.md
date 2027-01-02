@@ -336,7 +336,7 @@ isp-suite/
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
 │   ├── lib/pdf.js          dependency-free PDF report generator
 │   ├── lib/xlsx.js         dependency-free XLSX (OOXML) report generator
-│   ├── migrations.js       idempotent versioned schema migrations (v1–v15)
+│   ├── migrations.js       idempotent versioned schema migrations (v1–v17)
 │   ├── services/           billing.js, radius.js, notifications.js, dunning.js,
 │   │                       quotas.js, ipam.js, routeros.js, mikrotik.js, olt.js,
 │   │                       olt/adapters.js, snmp.js, monitoring.js, finance.js,

@@ -100,7 +100,7 @@ export default function Portal({ onExit }: { onExit: () => void }) {
     if (!payInv) return;
     try {
       await portalApi('/payments', { method: 'POST', body: { invoice_id: payInv.id, amount: Number(payAmount), method: payMethod } });
-      toast('Payment submitted — thank you!');
+      toast('Payment claim submitted — it will be credited after verification.');
       setPayInv(null); loadAll();
     } catch (e: any) { toast(e.message, 'error'); }
   };

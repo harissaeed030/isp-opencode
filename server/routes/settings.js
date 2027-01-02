@@ -5,6 +5,7 @@ import { authRequired, adminOnly, publicUser, ROLES } from '../auth.js';
 import { asyncHandler, fail, strVal, intVal, enumVal, boolVal, validatePasswordStrength } from '../lib/http.js';
 import { tenantWhere } from '../services/tenancy.js';
 import { seedDatabase } from '../seed.js';
+import { enforcePasswordNotReused, rememberPassword, revokeAllSessions } from '../services/security.js';
 
 export const settingsRouter = Router();
 settingsRouter.use(authRequired);
@@ -41,6 +42,17 @@ settingsRouter.put('/settings', adminOnly, asyncHandler((req, res) => {
     if (key.startsWith('radius_') && key !== 'radius_enabled' && key.endsWith('_port')) {
       intVal(value, key, { min: 1, max: 65535, required: true });
     }
+    if (['security_session_hours', 'security_max_failed_logins', 'security_lockout_minutes', 'security_password_history',
+      'billing_due_days', 'dunning_reminder_days', 'dunning_suspend_days', 'monitor_interval_sec',
+      'session_timeout_sec', 'fup_warning_pct', 'tax_rate'].includes(key)) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0) fail(400, `${key} must be a non-negative number`);
+      if (key.startsWith('security_') && (n < 1 || n > 10000)) fail(400, `${key} must be between 1 and 10000`);
+    }
+    if (key.endsWith('_enabled') || key.endsWith('_allow_payments') || key.startsWith('allow_') ||
+      key === 'require_2fa_admin') {
+      if (!['true', 'false', '1', '0', true, false].includes(value)) fail(400, `${key} must be true or false`);
+    }
     setSetting(key, value);
     applied[key] = SECRET_SETTINGS.has(key) ? '***' : value;
   }
@@ -75,8 +87,13 @@ settingsRouter.put('/users/:id', adminOnly, asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
   const existing = db.prepare(`SELECT * FROM users WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!existing) fail(404, 'User not found');
+  if (existing.role === 'super_admin' && req.user.role !== 'super_admin') fail(403, 'Only a super admin can modify a super admin account');
   const password = String(req.body.password || '');
-  if (password && password.length < 6) fail(400, 'Password must be at least 6 characters');
+  if (password) {
+    validatePasswordStrength(password);
+    enforcePasswordNotReused(id, password);
+    rememberPassword(existing);
+  }
   const role = enumVal(req.body.role, ROLES, 'role', existing.role);
   if (role === 'super_admin' && req.user.role !== 'super_admin') fail(403, 'Only a super admin can assign super admin role');
   db.prepare(`UPDATE users SET full_name=?, email=?, role=?, active=?, password_hash=? WHERE id=? AND ${tenantWhere(req.tenantId)}`)
@@ -85,15 +102,17 @@ settingsRouter.put('/users/:id', adminOnly, asyncHandler((req, res) => {
       role,
       boolVal(req.body.active, existing.active),
       password ? hashPassword(password) : existing.password_hash, id, req.tenantId);
-  audit(req.user.id, 'user.update', 'user', id, {}, req.ip, req.tenantId);
+  if (password) revokeAllSessions(id);
+  audit(req.user.id, 'user.update', 'user', id, { password_changed: Boolean(password) }, req.ip, req.tenantId);
   res.json({ user: publicUser(db.prepare(`SELECT * FROM users WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId)) });
 }));
 
 settingsRouter.delete('/users/:id', adminOnly, asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
   if (id === req.user.id) fail(400, 'You cannot delete your own account');
-  const u = db.prepare(`SELECT id, username FROM users WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
+  const u = db.prepare(`SELECT id, username, role FROM users WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!u) fail(404, 'User not found');
+  if (u.role === 'super_admin' && req.user.role !== 'super_admin') fail(403, 'Only a super admin can delete a super admin account');
   db.prepare(`DELETE FROM users WHERE id = ? AND ${tenantWhere(req.tenantId)}`).run(id, req.tenantId);
   audit(req.user.id, 'user.delete', 'user', id, { username: u.username }, req.ip, req.tenantId);
   res.json({ ok: true });
@@ -159,8 +178,17 @@ settingsRouter.get('/backup', adminOnly, asyncHandler((req, res) => {
     checksum: '', tables: {},
   };
   for (const t of allTables) {
-    const rows = isSuper ? db.prepare(`SELECT * FROM ${t}`).all() : tenantRowsForTable(t, req.tenantId);
-    if (rows !== null) backup.tables[t] = rows;
+    let rows = isSuper ? db.prepare(`SELECT * FROM ${t}`).all() : tenantRowsForTable(t, req.tenantId);
+    if (rows !== null) {
+      // Tenant exports never include credential material for staff accounts.
+      if (!isSuper && t === 'users') {
+        rows = rows.map((r) => {
+          const { password_hash, two_factor_secret, two_factor_backup_codes, ...safe } = r;
+          return { ...safe, two_factor_enabled: r.two_factor_enabled || 0 };
+        });
+      }
+      backup.tables[t] = rows;
+    }
   }
   backup.checksum = crypto.createHash('sha256').update(JSON.stringify(backup.tables)).digest('hex');
   const encrypted = boolVal(req.query.encrypted, 0);
@@ -176,6 +204,33 @@ settingsRouter.get('/backup', adminOnly, asyncHandler((req, res) => {
     tag: cipher.getAuthTag().toString('base64'), data: ct.toString('base64') });
 }));
 
+const RESTORABLE_ROLES = new Set(['admin', 'technician', 'support', 'billing', 'viewer']);
+
+// Tenant-scoped user restore upserts by username and never replaces credentials,
+// so a restore cannot lock out current staff or escalate privileges.
+function restoreScopedUsers(rows, scopeId) {
+  const findByName = db.prepare('SELECT * FROM users WHERE username = ?');
+  const insertStmt = db.prepare(`INSERT INTO users (tenant_id, username, full_name, email, role, password_hash, active, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const updateStmt = db.prepare('UPDATE users SET full_name = ?, email = ?, role = ?, active = ? WHERE id = ? AND tenant_id = ?');
+  for (const row of rows) {
+    const username = String(row.username || '').trim().toLowerCase();
+    if (!username) fail(400, 'User row is missing username');
+    const role = RESTORABLE_ROLES.has(String(row.role)) ? String(row.role) : 'support';
+    const fullName = strVal(row.full_name ?? username, 'full_name', { max: 120, required: true });
+    const email = strVal(row.email ?? '', 'email', { max: 150 });
+    const active = boolVal(row.active, 1);
+    const existing = findByName.get(username);
+    if (existing) {
+      if (Number(existing.tenant_id) !== scopeId) fail(409, 'Backup user conflicts with another organization');
+      updateStmt.run(fullName, email, role, active, existing.id, scopeId);
+    } else {
+      insertStmt.run(scopeId, username, fullName, email, role,
+        hashPassword(crypto.randomBytes(32).toString('hex')), active, row.created_at || now());
+    }
+  }
+}
+
 settingsRouter.post('/backup/restore', adminOnly, asyncHandler((req, res) => {
   const body = req.body;
   let backup = body;
@@ -183,12 +238,14 @@ settingsRouter.post('/backup/restore', adminOnly, asyncHandler((req, res) => {
     const key = crypto.createHash('sha256').update(process.env.ISP_TOKEN_SECRET || getSettings().token_secret || 'isp-backup-key').digest();
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(body.iv, 'base64'));
     decipher.setAuthTag(Buffer.from(body.tag, 'base64'));
-    backup = JSON.parse(Buffer.concat([decipher.update(Buffer.from(body.data, 'base64')), decipher.final()]).toString('utf8'));
+    try {
+      backup = JSON.parse(Buffer.concat([decipher.update(Buffer.from(body.data, 'base64')), decipher.final()]).toString('utf8'));
+    } catch {
+      fail(400, 'Invalid encrypted backup file');
+    }
   }
-  if (!backup || backup.version !== 1 || !backup.tables) fail(400, 'Invalid backup file');
-  if (backup.checksum) {
-    const actual = crypto.createHash('sha256').update(JSON.stringify(backup.tables)).digest('hex');
-    if (actual !== backup.checksum) fail(400, 'Backup integrity check failed');
+  if (!backup || backup.version !== 1 || !backup.tables || typeof backup.tables !== 'object' || Array.isArray(backup.tables)) {
+    fail(400, 'Invalid backup file');
   }
   const isSuper = req.user.role === 'super_admin';
   const scope = backup.scope_tenant_id ?? null;
@@ -199,41 +256,75 @@ settingsRouter.post('/backup/restore', adminOnly, asyncHandler((req, res) => {
   } else if (!isSuper) {
     fail(403, 'Only a super admin can restore a full platform backup');
   }
+  if (!backup.checksum) fail(400, 'Backup checksum is required');
+  const actual = crypto.createHash('sha256').update(JSON.stringify(backup.tables)).digest('hex');
+  if (actual !== backup.checksum) fail(400, 'Backup integrity check failed');
+  const scopeId = scope !== null ? Number(scope) : null;
   const existingTables = new Set(backupTables());
+  // Validate payload before touching any row.
+  for (const [t, rows] of Object.entries(backup.tables)) {
+    if (!existingTables.has(t)) continue;
+    if (!Array.isArray(rows)) fail(400, `Backup table ${t} must be an array`);
+    if (scopeId !== null && GLOBAL_TABLES.has(t)) continue;
+    const cols = tableColumns(t);
+    if (!cols.includes('tenant_id') && !CHILD_TENANT_LINKS[t] && scopeId !== null) continue;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) fail(400, `Invalid row in backup table ${t}`);
+      if (t === 'users' && scopeId !== null && String(row.role) === 'super_admin') {
+        fail(403, 'Scoped backup cannot restore super admin accounts');
+      }
+    }
+  }
   db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE;');
   try {
     for (const [t, rows] of Object.entries(backup.tables)) {
-      if (!existingTables.has(t) || !Array.isArray(rows)) continue;
-      if (scope !== null) {
+      if (!existingTables.has(t)) continue;
+      const cols = tableColumns(t);
+      if (scopeId !== null) {
         if (GLOBAL_TABLES.has(t)) continue;
-        const cols = tableColumns(t);
+        if (t === 'users') {
+          restoreScopedUsers(rows, scopeId);
+          continue;
+        }
         if (cols.includes('tenant_id')) {
-          db.prepare(`DELETE FROM ${t} WHERE tenant_id = ?`).run(scope);
+          // Prevent primary-key collisions with another tenant's rows.
+          if (cols.includes('id') && rows.some((r) => r.id !== undefined && r.id !== null && r.id !== '')) {
+            for (const r of rows) {
+              if (r.id === undefined || r.id === null || r.id === '') continue;
+              const clash = db.prepare(`SELECT tenant_id FROM ${t} WHERE id = ?`).get(r.id);
+              if (clash && Number(clash.tenant_id) !== scopeId) fail(409, `Backup row conflicts with another organization in ${t}`);
+            }
+          }
+          db.prepare(`DELETE FROM ${t} WHERE tenant_id = ?`).run(scopeId);
         } else {
           const link = CHILD_TENANT_LINKS[t];
           if (!link) continue;
-          db.prepare(`DELETE FROM ${t} WHERE ${link.fk} IN (SELECT id FROM ${link.parent} WHERE tenant_id = ?)`).run(scope);
+          db.prepare(`DELETE FROM ${t} WHERE ${link.fk} IN (SELECT id FROM ${link.parent} WHERE tenant_id = ?)`).run(scopeId);
         }
       } else {
         db.prepare(`DELETE FROM ${t}`).run();
       }
-      const tableCols = tableColumns(t);
-      const cols = Object.keys(rows[0] || {}).filter((c) => /^[a-z_][a-z0-9_]*$/.test(c) && tableCols.includes(c));
-      if (!cols.length) continue;
-      const stmt = db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+      const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => /^[a-z_][a-z0-9_]*$/.test(c) && cols.includes(c));
+      if (!keys.length || !rows.length) continue;
+      const stmt = db.prepare(`INSERT INTO ${t} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`);
       for (const row of rows) {
-        stmt.run(...cols.map((c) => {
-          if (scope !== null && c === 'tenant_id') return scope;
-          return row[c] ?? null;
-        }));
+        stmt.run(...keys.map((c) => (scopeId !== null && c === 'tenant_id' ? scopeId : (row[c] ?? null))));
       }
     }
+    const fkErrors = db.prepare('PRAGMA foreign_key_check').all();
+    if (fkErrors.length) fail(400, 'Backup violates referential integrity');
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore rollback failure */ }
+    throw err;
   } finally {
     db.exec('PRAGMA foreign_keys = ON;');
   }
-  audit(req.user.id, 'backup.restore', 'system', '', { scoped: scope !== null }, req.ip, req.tenantId);
-  res.json({ ok: true, restored: Object.keys(backup.tables), scope_tenant_id: scope });
+  audit(req.user.id, 'backup.restore', 'system', '', { scoped: scopeId !== null }, req.ip, req.tenantId);
+  res.json({ ok: true, restored: Object.keys(backup.tables), scope_tenant_id: scopeId });
 }));
+
 
 settingsRouter.post('/system/reset-demo', superAdminOnly, asyncHandler((req, res) => {
   if (process.env.ISP_ALLOW_DEMO_RESET !== '1') {

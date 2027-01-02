@@ -1,48 +1,50 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { api, getToken, setPortalToken, setToken } from './api';
 import type { User } from './types';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/ui';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Subscribers from './pages/Subscribers';
-import SubscriberDetail from './pages/SubscriberDetail';
-import Plans from './pages/Plans';
-import Billing from './pages/Billing';
-import Network from './pages/Network';
-import Tickets from './pages/Tickets';
-import Reports from './pages/Reports';
-import Settings from './pages/Settings';
-import Portal from './pages/Portal';
-import Inventory from './pages/Inventory';
-import Events from './pages/Events';
-import Notifications from './pages/Notifications';
-import Vouchers from './pages/Vouchers';
-import Quotas from './pages/Quotas';
-import IPAM from './pages/IPAM';
-import Announcements from './pages/Announcements';
-import MikroTik from './pages/MikroTik';
-import OLT from './pages/OLT';
-import NetworkMonitor from './pages/NetworkMonitor';
-import EnterpriseBilling from './pages/EnterpriseBilling';
-import Security from './pages/Security';
-import Anomaly from './pages/Anomaly';
-import SLA from './pages/SLA';
-import Ops from './pages/Ops';
-import AI from './pages/AI';
-import KnowledgeBase from './pages/KnowledgeBase';
-import WarehouseDashboard from './pages/warehouse/WarehouseDashboard';
-import Warehouses from './pages/warehouse/Warehouses';
-import WarehouseStock from './pages/warehouse/WarehouseStock';
-import WarehouseItems from './pages/warehouse/WarehouseItems';
-import StockTransfers from './pages/warehouse/StockTransfers';
-import Suppliers from './pages/warehouse/Suppliers';
-import PurchaseOrders from './pages/warehouse/PurchaseOrders';
-import GoodsReceived from './pages/warehouse/GoodsReceived';
-import SupplierPayments from './pages/warehouse/SupplierPayments';
-import PurchaseReturns from './pages/warehouse/PurchaseReturns';
-import EquipmentAssignments from './pages/warehouse/EquipmentAssignments';
-import InventoryAlerts from './pages/warehouse/InventoryAlerts';
+
+// Route-level code splitting keeps the initial bundle small; each page is loaded on demand.
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Subscribers = lazy(() => import('./pages/Subscribers'));
+const SubscriberDetail = lazy(() => import('./pages/SubscriberDetail'));
+const Plans = lazy(() => import('./pages/Plans'));
+const Billing = lazy(() => import('./pages/Billing'));
+const Network = lazy(() => import('./pages/Network'));
+const Tickets = lazy(() => import('./pages/Tickets'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Portal = lazy(() => import('./pages/Portal'));
+const Inventory = lazy(() => import('./pages/Inventory'));
+const Events = lazy(() => import('./pages/Events'));
+const Notifications = lazy(() => import('./pages/Notifications'));
+const Vouchers = lazy(() => import('./pages/Vouchers'));
+const Quotas = lazy(() => import('./pages/Quotas'));
+const IPAM = lazy(() => import('./pages/IPAM'));
+const Announcements = lazy(() => import('./pages/Announcements'));
+const MikroTik = lazy(() => import('./pages/MikroTik'));
+const OLT = lazy(() => import('./pages/OLT'));
+const NetworkMonitor = lazy(() => import('./pages/NetworkMonitor'));
+const EnterpriseBilling = lazy(() => import('./pages/EnterpriseBilling'));
+const Security = lazy(() => import('./pages/Security'));
+const Anomaly = lazy(() => import('./pages/Anomaly'));
+const SLA = lazy(() => import('./pages/SLA'));
+const Ops = lazy(() => import('./pages/Ops'));
+const AI = lazy(() => import('./pages/AI'));
+const KnowledgeBase = lazy(() => import('./pages/KnowledgeBase'));
+const WarehouseDashboard = lazy(() => import('./pages/warehouse/WarehouseDashboard'));
+const Warehouses = lazy(() => import('./pages/warehouse/Warehouses'));
+const WarehouseStock = lazy(() => import('./pages/warehouse/WarehouseStock'));
+const WarehouseItems = lazy(() => import('./pages/warehouse/WarehouseItems'));
+const StockTransfers = lazy(() => import('./pages/warehouse/StockTransfers'));
+const Suppliers = lazy(() => import('./pages/warehouse/Suppliers'));
+const PurchaseOrders = lazy(() => import('./pages/warehouse/PurchaseOrders'));
+const GoodsReceived = lazy(() => import('./pages/warehouse/GoodsReceived'));
+const SupplierPayments = lazy(() => import('./pages/warehouse/SupplierPayments'));
+const PurchaseReturns = lazy(() => import('./pages/warehouse/PurchaseReturns'));
+const EquipmentAssignments = lazy(() => import('./pages/warehouse/EquipmentAssignments'));
+const InventoryAlerts = lazy(() => import('./pages/warehouse/InventoryAlerts'));
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -84,13 +86,13 @@ export default function App() {
 
   if (booting) return <div className="login-page" style={{ placeItems: 'center' }}><div className="card empty">Loading ISP Suite…</div></div>;
   const exitPortal = () => { setPortalToken(null); navigate('dashboard'); };
-  if (route === 'portal') return <ToastProvider><Portal onExit={exitPortal} /></ToastProvider>;
+  if (route === 'portal') return <ToastProvider><Suspense fallback={<div className="login-page" style={{ placeItems: 'center' }}><div className="card empty">Loading portal…</div></div>}><Portal onExit={exitPortal} /></Suspense></ToastProvider>;
   if (!user) return <ToastProvider><Login onLogin={(u) => { setUser(u); navigate('dashboard'); }} /></ToastProvider>;
 
   const renderPage = () => {
     if (route.startsWith('subscriber:')) {
       const id = Number(route.split(':')[1]);
-      return <SubscriberDetail key={id} id={id} navigate={navigate} />;
+      return <SubscriberDetail key={id} id={id} navigate={navigate} user={user} />;
     }
     switch (route) {
       case 'dashboard': return <Dashboard navigate={navigate} />;
@@ -99,14 +101,14 @@ export default function App() {
       case 'invoices': return <Billing mode="invoices" navigate={navigate} />;
       case 'payments': return <Billing mode="payments" navigate={navigate} />;
       case 'billing': return <Billing mode="billing" navigate={navigate} />;
-      case 'nas': return <Network mode="nas" />;
+      case 'nas': return <Network mode="nas" user={user} />;
       case 'sessions': return <Network mode="sessions" />;
-      case 'radius': return <Network mode="radius" />;
+      case 'radius': return <Network mode="radius" user={user} />;
       case 'tickets': return <Tickets />;
       case 'reports': return <Reports />;
       case 'inventory': return <Inventory />;
       case 'events': return <Events />;
-      case 'notifications': return <Notifications />;
+      case 'notifications': return <Notifications user={user} />;
       case 'vouchers': return <Vouchers />;
       case 'quotas': return <Quotas />;
       case 'ipam': return <IPAM />;
@@ -140,7 +142,9 @@ export default function App() {
 
   return <ToastProvider>
     <Layout user={user} route={route.startsWith('subscriber:') ? 'subscribers' : route} navigate={navigate} onLogout={logout}>
-      {renderPage()}
+      <Suspense fallback={<div className="card empty" style={{ margin: 24 }}>Loading module…</div>}>
+        {renderPage()}
+      </Suspense>
     </Layout>
   </ToastProvider>;
 }

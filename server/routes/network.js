@@ -29,24 +29,30 @@ function parseNas(body, existing = null) {
   };
 }
 
-// NAS devices
+// NAS devices — radius secrets are never returned over JSON.
+function publicNas(row) {
+  if (!row) return row;
+  const { radius_secret, ...rest } = row;
+  return { ...rest, radius_secret_configured: Boolean(radius_secret) };
+}
+
 networkRouter.get('/nas', asyncHandler((req, res) => {
   const t = req.tenantId;
   const rows = db.prepare(`SELECT n.*,
     (SELECT COUNT(*) FROM subscribers s WHERE s.nas_id = n.id) AS subscriber_count,
     (SELECT COUNT(*) FROM radius_sessions rs WHERE rs.nas_id = n.id AND rs.status = 'active') AS active_sessions
-    FROM nas_devices n WHERE ${tenantWhere(t, 'n')} ORDER BY n.id`).all(t);
+    FROM nas_devices n WHERE ${tenantWhere(t, 'n')} ORDER BY n.id`).all(t).map(publicNas);
   res.json({ data: rows });
 }));
 
-networkRouter.get('/nas/:id/config', asyncHandler((req, res) => {
+networkRouter.get('/nas/:id/config', requireRoles('admin', 'super_admin'), asyncHandler((req, res) => {
   const nas = db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(intVal(req.params.id, 'id', { min: 1, required: true }), req.tenantId);
   if (!nas) fail(404, 'NAS device not found');
   const config = `client ${nas.short_name} {\n  ipaddr = ${nas.ip_address}\n  secret = ${nas.radius_secret}\n  coa_port = ${nas.coa_port}\n  nastype = ${nas.vendor}\n}\n`;
   res.json({ config });
 }));
 
-networkRouter.post('/nas', asyncHandler((req, res) => {
+networkRouter.post('/nas', requireRoles('admin', 'super_admin'), asyncHandler((req, res) => {
   const v = parseNas(req.body);
   if (db.prepare('SELECT id FROM nas_devices WHERE short_name = ?').get(v.short_name)) fail(409, 'NAS short name already exists');
   const r = db.prepare(`INSERT INTO nas_devices (tenant_id, name, short_name, ip_address, vendor, model, type, radius_secret,
@@ -54,10 +60,10 @@ networkRouter.post('/nas', asyncHandler((req, res) => {
     .run(req.tenantId, v.name, v.short_name, v.ip_address, v.vendor, v.model, v.type, v.radius_secret, v.coa_port, v.location, v.status, now());
   const id = Number(r.lastInsertRowid);
   audit(req.user.id, 'nas.create', 'nas', id, { short_name: v.short_name }, req.ip, req.tenantId);
-  res.status(201).json({ nas: db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId) });
+  res.status(201).json({ nas: publicNas(db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId)) });
 }));
 
-networkRouter.put('/nas/:id', asyncHandler((req, res) => {
+networkRouter.put('/nas/:id', requireRoles('admin', 'super_admin'), asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
   const existing = db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!existing) fail(404, 'NAS device not found');
@@ -67,7 +73,7 @@ networkRouter.put('/nas/:id', asyncHandler((req, res) => {
     coa_port=?, location=?, status=? WHERE id=? AND ${tenantWhere(req.tenantId)}`)
     .run(v.name, v.short_name, v.ip_address, v.vendor, v.model, v.type, v.radius_secret, v.coa_port, v.location, v.status, id, req.tenantId);
   audit(req.user.id, 'nas.update', 'nas', id, {}, req.ip, req.tenantId);
-  res.json({ nas: db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId) });
+  res.json({ nas: publicNas(db.prepare(`SELECT * FROM nas_devices WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId)) });
 }));
 
 networkRouter.delete('/nas/:id', requireRoles('admin'), asyncHandler((req, res) => {
@@ -160,7 +166,7 @@ networkRouter.get('/radius/status', asyncHandler((req, res) => {
   });
 }));
 
-networkRouter.get('/radius/config/:file', asyncHandler((req, res) => {
+networkRouter.get('/radius/config/:file', requireRoles('admin', 'super_admin'), asyncHandler((req, res) => {
   const file = String(req.params.file);
   if (file !== 'clients.conf' && file !== 'users') fail(404, 'Unknown config file');
   const content = file === 'clients.conf' ? generateClientsConf(req.tenantId) : generateUsersFile(req.tenantId);

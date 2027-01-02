@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db, now, getSettings } from '../db.js';
+import { db, now, getSettings, verifyPassword } from '../db.js';
 import { fail } from '../lib/http.js';
 import { sha256 } from './crypto.js';
 
@@ -142,11 +142,47 @@ export function consumePasswordResetToken(rawToken) {
   const hash = sha256(rawToken);
   const row = db.prepare('SELECT * FROM password_reset_tokens WHERE token_hash = ?').get(hash);
   if (!row || row.used_at || Date.parse(row.expires_at) <= Date.now()) fail(400, 'Invalid or expired reset token');
-  db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?').run(now(), hash);
+  // Atomic single-use consumption prevents concurrent confirmations from both succeeding.
+  const result = db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL')
+    .run(now(), hash);
+  if (Number(result.changes || 0) !== 1) fail(400, 'Invalid or expired reset token');
   return row.user_id;
 }
 
 export function revokeAllSessions(userId, exceptJti = null) {
   db.prepare('UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND token_jti != ?')
     .run(now(), userId, exceptJti || '');
+}
+
+
+const passwordHistoryLimit = () => {
+  const n = Number(getSettings().security_password_history);
+  return Number.isInteger(n) && n > 0 ? Math.min(20, n) : 5;
+};
+
+/** Reject a new password that matches the current password or recent password history. */
+export function enforcePasswordNotReused(userId, newPassword) {
+  const current = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
+  if (current && verifyPassword(newPassword, current.password_hash)) {
+    fail(400, 'New password must differ from the current password');
+  }
+  const limit = passwordHistoryLimit();
+  const rows = db.prepare(
+    'SELECT password_hash FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT ?'
+  ).all(userId, limit);
+  if (rows.some((r) => verifyPassword(newPassword, r.password_hash))) {
+    fail(400, `Password was used recently; choose one not used in the last ${limit} changes`);
+  }
+}
+
+/** Archive the previous password hash and prune history beyond the configured limit. */
+export function rememberPassword(user) {
+  if (!user?.password_hash) return;
+  db.prepare(
+    'INSERT INTO password_history (tenant_id, user_id, password_hash, created_at) VALUES (?, ?, ?, ?)'
+  ).run(user.tenant_id || 1, user.id, user.password_hash, now());
+  const limit = passwordHistoryLimit();
+  db.prepare(
+    'DELETE FROM password_history WHERE user_id = ? AND id NOT IN (SELECT id FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT ?)'
+  ).run(user.id, user.id, limit);
 }

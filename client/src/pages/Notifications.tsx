@@ -3,8 +3,9 @@ import { Bell, Play, Save, ShieldAlert } from 'lucide-react';
 import { api, dateTime, titleCase } from '../api';
 import { Badge, Empty, Field, Pagination, useToast } from '../components/ui';
 
-export default function Notifications() {
+export default function Notifications({ user }: { user?: any }) {
   const toast = useToast();
+  const isAdmin = ['admin', 'super_admin'].includes(user?.role);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [list, setList] = useState<any | null>(null);
   const [template, setTemplate] = useState('');
@@ -55,14 +56,15 @@ export default function Notifications() {
         <Badge value={settings.dunning_enabled === 'true' ? 'active' : 'suspended'} label={settings.dunning_enabled === 'true' ? 'Enabled' : 'Disabled'} /></div>
         <div className="card-body">
           <div className="form-grid">
-            <Field label="Automation"><select value={settings.dunning_enabled || 'true'} onChange={(e) => setSettings({ ...settings, dunning_enabled: e.target.value })}>
+            <Field label="Automation"><select disabled={!isAdmin} value={settings.dunning_enabled || 'true'} onChange={(e) => setSettings({ ...settings, dunning_enabled: e.target.value })}>
               <option value="true">Enabled</option><option value="false">Disabled</option></select></Field>
-            <Field label="Send Reminder After (days overdue)"><input type="number" min="0" value={settings.dunning_reminder_days || '7'}
+            <Field label="Send Reminder After (days overdue)"><input type="number" min="0" disabled={!isAdmin} value={settings.dunning_reminder_days || '7'}
               onChange={(e) => setSettings({ ...settings, dunning_reminder_days: e.target.value })} /></Field>
-            <Field label="Auto-Suspend After (days overdue)"><input type="number" min="1" value={settings.dunning_suspend_days || '45'}
+            <Field label="Auto-Suspend After (days overdue)"><input type="number" min="1" disabled={!isAdmin} value={settings.dunning_suspend_days || '45'}
               onChange={(e) => setSettings({ ...settings, dunning_suspend_days: e.target.value })} /></Field>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={save}><Save size={14} /> Save Rules</button>
+          {isAdmin ? <button className="btn btn-primary btn-sm" onClick={save}><Save size={14} /> Save Rules</button>
+            : <p className="hint">Only administrators can change dunning rules.</p>}
           <p className="hint">When a run executes, overdue unpaid invoices trigger one reminder after the threshold and automatically suspend the subscriber after the suspension threshold. Customers see these notices in their portal.</p>
           {preview && <div className="card" style={{ marginTop: 14, padding: 12, background: 'var(--surface-2)' }}>
             <div className="row" style={{ gap: 8, marginBottom: 6 }}><ShieldAlert size={15} />

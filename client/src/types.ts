@@ -14,7 +14,7 @@ export type Plan = {
 
 export type NasDevice = {
   id: number; name: string; short_name: string; ip_address: string;
-  vendor: string; model: string; type: string; radius_secret: string;
+  vendor: string; model: string; type: string; radius_secret_configured?: boolean;
   coa_port: number; location: string; status: string; last_seen_at: string | null;
   subscriber_count?: number; active_sessions?: number;
 };
@@ -25,7 +25,7 @@ export type Subscriber = {
   plan_id: number | null; plan_name?: string | null; plan_code?: string | null;
   price_cents?: number | null; download_mbps?: number | null; upload_mbps?: number | null; vlan_id?: number | null;
   status: 'active' | 'suspended' | 'pending' | 'expired';
-  pppoe_username: string; pppoe_password: string; static_ip: string | null;
+  pppoe_username: string; pppoe_password?: string; pppoe_password_set?: boolean; static_ip: string | null;
   mac_address: string | null; nas_id: number | null; nas_name?: string | null;
   nas_short_name?: string | null; connection_type: string; billing_day: number;
   balance_cents: number; joined_at: string; expires_at: string | null;

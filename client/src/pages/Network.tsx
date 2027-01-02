@@ -7,8 +7,9 @@ import { Badge, Confirm, Empty, Field, Modal, Pagination, useToast } from '../co
 const blank = { name: '', short_name: '', ip_address: '', vendor: 'MikroTik', model: '', type: 'bras',
   radius_secret: 'northstar-radius-secret', coa_port: '3799', location: '', status: 'active' };
 
-export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' }) {
+export default function Network({ mode, user }: { mode: 'nas' | 'sessions' | 'radius'; user?: { role?: string } }) {
   const toast = useToast();
+  const isAdmin = ['admin', 'super_admin'].includes(user?.role || '');
   const [nas, setNas] = useState<NasDevice[]>([]);
   const [sessions, setSessions] = useState<(Paged<Session> & { total_gb: number }) | null>(null);
   const [status, setStatus] = useState('');
@@ -35,15 +36,19 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
       setSessions(await api(`/network/sessions?${q}`));
     }
     if (mode === 'radius') {
-      const [rs, clients, users, ev] = await Promise.all([
+      const [rs, clients, users, ev] = await Promise.allSettled([
         api('/network/radius/status'),
         api<string>('/network/radius/config/clients.conf'),
         api<string>('/network/radius/config/users'),
         api<{ data: any[] }>('/network/radius/events'),
       ]);
-      setRadiusStatus(rs);
-      setConfigs({ clients, users });
-      setRadiusLog(ev.data);
+      if (rs.status === 'fulfilled') setRadiusStatus(rs.value);
+      if (clients.status === 'fulfilled' && users.status === 'fulfilled') {
+        setConfigs({ clients: clients.value, users: users.value });
+      } else {
+        setConfigs(null);
+      }
+      if (ev.status === 'fulfilled') setRadiusLog(ev.value.data);
     }
   }, [mode, page, status, search]);
 
@@ -59,11 +64,13 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
 
   const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
   const openNew = () => { setEditing(null); setForm(blank); setShowNas(true); };
-  const openEdit = (n: NasDevice) => { setEditing(n); setForm({ ...n, coa_port: String(n.coa_port) }); setShowNas(true); };
+  const openEdit = (n: NasDevice) => { setEditing(n); setForm({ ...n, radius_secret: '', coa_port: String(n.coa_port) }); setShowNas(true); };
 
   const saveNas = async () => {
     try {
-      const body = { ...form, coa_port: Number(form.coa_port) || 3799 };
+      const body: any = { ...form, coa_port: Number(form.coa_port) || 3799 };
+      // Editing without typing a new shared secret keeps the stored one.
+      if (editing && !String(body.radius_secret || '').trim()) delete body.radius_secret;
       if (editing) await api(`/network/nas/${editing.id}`, { method: 'PUT', body });
       else await api('/network/nas', { method: 'POST', body });
       toast(editing ? 'NAS device updated' : 'NAS device added'); setShowNas(false); load();
@@ -84,7 +91,7 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
   if (mode === 'nas') return <>
     <div className="page-header">
       <div><h1 className="page-title">NAS Devices</h1><p className="page-desc">Network access servers, OLTs and RADIUS client registration.</p></div>
-      <div className="spacer" /><button className="btn btn-primary" onClick={openNew}><Plus size={15} /> Add NAS</button>
+      <div className="spacer" />{isAdmin && <button className="btn btn-primary" onClick={openNew}><Plus size={15} /> Add NAS</button>}
     </div>
     <div className="card">
       <div className="table-wrap"><table>
@@ -98,8 +105,10 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
           <td className="tabular"><span className="badge badge-info">{num(n.active_sessions)}</span></td>
           <td><Badge value={n.status} /><div className="cell-sub">{n.last_seen_at ? `Seen ${dateTime(n.last_seen_at)}` : 'Never'}</div></td>
           <td className="text-right">
-            <button className="btn btn-sm btn-ghost" onClick={() => openEdit(n)}>Edit</button>
-            <button className="btn btn-sm btn-ghost" onClick={() => setDelNas(n)}>Delete</button>
+            {isAdmin && <>
+              <button className="btn btn-sm btn-ghost" onClick={() => openEdit(n)}>Edit</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => setDelNas(n)}>Delete</button>
+            </>}
           </td>
         </tr>)}
         {!nas.length && <tr><td colSpan={8}><Empty text="No NAS devices registered" /></td></tr>}
@@ -119,7 +128,9 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
         </select></Field>
         <Field label="Vendor"><input value={form.vendor} onChange={(e) => set('vendor', e.target.value)} /></Field>
         <Field label="Model"><input value={form.model} onChange={(e) => set('model', e.target.value)} /></Field>
-        <Field label="RADIUS Shared Secret *"><input required value={form.radius_secret} onChange={(e) => set('radius_secret', e.target.value)} /></Field>
+        <Field label={editing ? 'RADIUS Shared Secret (optional)' : 'RADIUS Shared Secret *'} hint={editing ? 'Leave blank to keep the current secret' : undefined}>
+          <input required={!editing} autoComplete="new-password" value={form.radius_secret} onChange={(e) => set('radius_secret', e.target.value)} />
+        </Field>
         <Field label="CoA / Disconnect Port"><input type="number" value={form.coa_port} onChange={(e) => set('coa_port', e.target.value)} /></Field>
         <Field label="Location"><input value={form.location} onChange={(e) => set('location', e.target.value)} /></Field>
         <Field label="Status"><select value={form.status} onChange={(e) => set('status', e.target.value)}>
@@ -198,7 +209,7 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
         <div className="kpi-icon" style={{ background: 'var(--primary-soft)', color: 'var(--primary)' }}>{icon}</div>
       </div>)}
     </div>
-    <div className="card">
+    {configs ? <div className="card">
       <div className="card-header">
         <div className="tabs" style={{ marginBottom: 0, borderBottom: 0 }}>
           <button className={`tab ${configTab === 'clients' ? 'active' : ''}`} onClick={() => setConfigTab('clients')}>clients.conf</button>
@@ -213,9 +224,9 @@ export default function Network({ mode }: { mode: 'nas' | 'sessions' | 'radius' 
         </button>
       </div>
       <pre className="mono" style={{ margin: 0, padding: 20, overflow: 'auto', maxHeight: 420, fontSize: 12, lineHeight: 1.65, color: 'var(--text)' }}>
-        {configs?.[configTab] || 'Loading…'}
+        {configs[configTab]}
       </pre>
-    </div>
+    </div> : <div className="card"><div className="card-body cell-sub">RADIUS configuration exports (including shared secrets) require an administrator or super admin role.</div></div>}
     <div className="card" style={{ marginTop: 18 }}>
       <div className="card-header"><div className="card-title">Live RADIUS Event Feed</div><div className="spacer" />
         <span className="badge badge-info">Auto-refresh 5s</span></div>

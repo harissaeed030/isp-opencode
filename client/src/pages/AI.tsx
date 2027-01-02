@@ -32,17 +32,20 @@ export default function AI() {
   const [inventory, setInventory] = useState<any | null>(null);
   const [churn, setChurn] = useState<any | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [budget, setBudget] = useState<any>(null);
 
   const loadBase = useCallback(async () => {
     try {
-      const [a, h, ins, hist] = await Promise.all([
+      const [a, h, ins, hist, b] = await Promise.all([
         api<any>('/ai/agents'),
         api<any>('/ai/health'),
         api<any>('/ai/insights?limit=50'),
         api<any>('/ai/runs?limit=25'),
+        api<any>('/ai/budget'),
       ]);
       setAgents(a.data || []);
       setHealth(h);
+      setBudget(b);
       setInsights(ins.data || []);
       setRuns(hist.data || []);
       setRunTotal(hist.total || 0);
@@ -138,7 +141,7 @@ export default function AI() {
         <div className="kpi-foot">{health?.tools || 0} safe read-only tools</div></div>
       <div className="card kpi"><div className="kpi-label">Total Runs</div>
         <div className="kpi-value">{num(runTotal)}</div>
-        <div className="kpi-foot">Local deterministic fallback always available</div></div>
+        <div className="kpi-foot">Budget remaining: {num(budget?.remaining?.requests ?? usage?.remaining?.requests ?? 0)} requests · {num(budget?.remaining?.tokens ?? usage?.remaining?.tokens ?? 0)} tokens</div></div>
     </div>
 
     <div className="tabs">
@@ -336,7 +339,7 @@ export default function AI() {
       <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <Badge value={detail.degraded ? 'warning' : detail.status} label={detail.degraded ? 'fallback' : detail.status} />
         <span className="badge" style={{ textTransform: 'none' }}>{detail.provider}/{detail.model}</span>
-        <span className="cell-sub">{dateTime(detail.created_at)} · {detail.latency_ms} ms · {detail.tokens_in + detail.tokens_out} tokens · {money(detail.cost_cents / 100)}</span>
+        <span className="cell-sub">{dateTime(detail.created_at)} · {detail.latency_ms} ms · {detail.tokens_in + detail.tokens_out} tokens · {money(detail.cost_cents)}</span>
       </div>
       {detail.prompt && <div className="card" style={{ padding: 12, background: 'var(--surface-2)', marginBottom: 12 }}>
         <div className="kpi-label">Prompt</div>{detail.prompt}</div>}

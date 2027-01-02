@@ -131,11 +131,24 @@ export function createCheckout(provider, { tenantId, subscriberId, invoiceId = n
   if (!Number.isInteger(amountCents) || amountCents <= 0) fail(400, 'Amount must be positive integer cents');
   const sub = db.prepare('SELECT * FROM subscribers WHERE id = ? AND tenant_id = ?').get(subscriberId, tenantId);
   if (!sub) fail(404, 'Subscriber not found');
-  const invoice = invoiceId ? db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(invoiceId, subscriberId) : null;
+  const invoice = invoiceId ? db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ? AND tenant_id = ?').get(invoiceId, subscriberId, tenantId) : null;
   if (invoiceId && !invoice) fail(404, 'Invoice not found');
+  if (invoice) {
+    if (['paid', 'void'].includes(invoice.status)) fail(400, 'Invoice is not payable');
+    const due = Number(invoice.total_cents || 0) - Number(invoice.paid_cents || 0);
+    if (due <= 0) fail(400, 'Invoice has no outstanding balance');
+    if (amountCents > due) fail(400, `Amount exceeds invoice balance (${(due / 100).toFixed(2)})`);
+  } else {
+    const bal = Math.max(0, Number(sub.balance_cents || 0));
+    if (bal <= 0) fail(400, 'No outstanding balance to pay');
+    if (amountCents > bal) fail(400, 'Amount exceeds outstanding balance');
+  }
   const key = idempotencyKey || crypto.randomUUID();
-  const existing = db.prepare('SELECT * FROM gateway_transactions WHERE provider = ? AND idempotency_key = ?').get(provider, key);
-  if (existing) return { transaction: existing, form: buildForm(provider, existing, cfg) };
+  const existing = db.prepare('SELECT * FROM gateway_transactions WHERE provider = ? AND idempotency_key = ? AND tenant_id = ?').get(provider, key, tenantId);
+  if (existing) {
+    if (existing.subscriber_id !== subscriberId) fail(409, 'Idempotency key was already used for another subscriber');
+    return { transaction: existing, form: buildForm(provider, existing, cfg) };
+  }
 
   const externalId = `${provider.toUpperCase()}-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const r = db.prepare(`INSERT INTO gateway_transactions
@@ -196,14 +209,16 @@ export function handleWebhook(provider, payload, userId = null) {
     audit(null, 'gateway.invalid_signature', 'gateway', provider, {}, '');
     fail(401, 'Invalid gateway signature');
   }
-  // Replay protection: reject webhooks older than 5 minutes if a timestamp is present
+  // Replay protection: a signed timestamp is mandatory and must be recent.
   const ts = payload.timestamp || payload.pp_TxnDateTime || payload.transactionDateTime || payload.created_at;
-  if (ts) {
-    const tsMs = Date.parse(String(ts));
-    if (!Number.isNaN(tsMs) && Date.now() - tsMs > 5 * 60 * 1000) {
-      audit(null, 'gateway.replay_old', 'gateway', provider, { timestamp: ts }, '');
-      fail(401, 'Webhook timestamp too old — possible replay attack');
-    }
+  const tsMs = ts ? Date.parse(String(ts)) : NaN;
+  if (Number.isNaN(tsMs)) {
+    audit(null, 'gateway.missing_timestamp', 'gateway', provider, {}, '');
+    fail(401, 'Webhook timestamp is required');
+  }
+  if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+    audit(null, 'gateway.replay_old', 'gateway', provider, { timestamp: ts }, '');
+    fail(401, 'Webhook timestamp too old — possible replay attack');
   }
   const f = extractFields(provider, payload);
   if (!f.external_id || !f.amount_cents) fail(400, 'Missing transaction identifier or amount');
@@ -213,6 +228,11 @@ export function handleWebhook(provider, payload, userId = null) {
     if (existing.amount_cents !== f.amount_cents || existing.currency !== f.currency) {
       fail(409, 'Gateway amount/currency mismatch against existing transaction');
     }
+    if (f.invoice_id) {
+      const inv = db.prepare('SELECT id FROM invoices WHERE id = ? AND subscriber_id = ? AND tenant_id = ?')
+        .get(f.invoice_id, existing.subscriber_id, existing.tenant_id);
+      if (!inv) fail(400, 'Invoice does not belong to the transaction subscriber');
+    }
     if (existing.status === 'verified') return { duplicate: true, transaction: existing };
     if (!f.success) {
       db.prepare("UPDATE gateway_transactions SET status='failed', updated_at=? WHERE id=?").run(now(), existing.id);
@@ -220,15 +240,25 @@ export function handleWebhook(provider, payload, userId = null) {
     }
     return settleTransaction(existing, userId);
   }
-  const sub = db.prepare('SELECT id, tenant_id FROM subscribers WHERE account_no = ?')
-    .get(String(payload.pp_BillReference || payload.orderId || ''));
-  const subTenantId = sub?.tenant_id ?? 1;
+  const billRef = String(payload.pp_BillReference || payload.orderId || '');
+  let sub = billRef ? db.prepare('SELECT id, tenant_id FROM subscribers WHERE account_no = ?').get(billRef) : null;
+  if (!sub && f.subscriber_id) sub = db.prepare('SELECT id, tenant_id FROM subscribers WHERE id = ?').get(f.subscriber_id);
+  if (!sub) fail(400, 'Cannot resolve subscriber for gateway webhook');
+  if (f.subscriber_id && Number(f.subscriber_id) !== Number(sub.id)) {
+    fail(400, 'Subscriber does not match gateway reference');
+  }
+  const tenantId = sub.tenant_id || 1;
+  let invoiceId = f.invoice_id;
+  if (invoiceId) {
+    const inv = db.prepare('SELECT id FROM invoices WHERE id = ? AND subscriber_id = ? AND tenant_id = ?').get(invoiceId, sub.id, tenantId);
+    if (!inv) fail(400, 'Invoice does not belong to the subscriber');
+  }
   const r = db.prepare(`INSERT INTO gateway_transactions
     (tenant_id, provider, external_id, idempotency_key, subscriber_id, invoice_id, amount_cents, currency,
      status, signature_valid, raw_payload, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?)`)
-    .run(subTenantId, provider, f.external_id, f.idempotency_key, f.subscriber_id || sub?.id || null,
-      f.invoice_id, f.amount_cents, f.currency, JSON.stringify(payload), now(), now());
+    .run(tenantId, provider, f.external_id, f.idempotency_key, sub.id, invoiceId || null,
+      f.amount_cents, f.currency, JSON.stringify(payload), now(), now());
   const tx = db.prepare('SELECT * FROM gateway_transactions WHERE id = ?').get(Number(r.lastInsertRowid));
   if (!f.success) {
     db.prepare("UPDATE gateway_transactions SET status='failed', updated_at=? WHERE id=?").run(now(), tx.id);
@@ -240,6 +270,16 @@ export function handleWebhook(provider, payload, userId = null) {
 export function settleTransaction(tx, userId = null) {
   if (tx.status === 'verified') return { duplicate: true, transaction: tx };
   if (!tx.subscriber_id) fail(400, 'Cannot settle payment without a linked subscriber');
+  const sub = db.prepare('SELECT id, balance_cents FROM subscribers WHERE id = ? AND tenant_id = ?').get(tx.subscriber_id, tx.tenant_id || 1);
+  if (!sub) fail(404, 'Subscriber not found for this transaction');
+  if (tx.invoice_id) {
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ? AND tenant_id = ?').get(tx.invoice_id, tx.subscriber_id, tx.tenant_id || 1);
+    if (!inv) fail(404, 'Invoice not found for this transaction');
+    const due = Number(inv.total_cents || 0) - Number(inv.paid_cents || 0);
+    if (due <= 0 || tx.amount_cents > due) fail(400, 'Transaction amount does not match invoice balance');
+  } else if (tx.amount_cents > Math.max(0, Number(sub.balance_cents || 0)) + 1) {
+    fail(400, 'Transaction amount exceeds subscriber balance');
+  }
   const payment = recordPayment({
     subscriberId: tx.subscriber_id,
     invoiceId: tx.invoice_id,
@@ -248,6 +288,7 @@ export function settleTransaction(tx, userId = null) {
     referenceNo: tx.external_id,
     notes: `Verified ${tx.provider} gateway settlement`,
     userId,
+    tenantId: tx.tenant_id || 1,
   });
   db.prepare("UPDATE gateway_transactions SET status='verified', signature_valid=1, verified_at=?, updated_at=? WHERE id=?")
     .run(now(), now(), tx.id);
@@ -259,28 +300,45 @@ export function settleTransaction(tx, userId = null) {
 }
 
 export function reconcileBankPayment({ tenantId, subscriberId, invoiceId = null, amountCents, reference, gatewayTxId = null, userId = null }) {
-  const sub = db.prepare('SELECT id FROM subscribers WHERE id = ? AND tenant_id = ?').get(subscriberId, tenantId);
+  const sub = db.prepare('SELECT id, balance_cents FROM subscribers WHERE id = ? AND tenant_id = ?').get(subscriberId, tenantId);
   if (!sub) fail(404, 'Subscriber not found');
-  const payment = recordPayment({ subscriberId, invoiceId, amountCents: Math.round(Number(amountCents)),
-    method: 'bank_transfer', referenceNo: String(reference || ''), notes: 'Verified bank transfer', userId });
-  let tx = gatewayTxId ? db.prepare('SELECT * FROM gateway_transactions WHERE id = ? AND tenant_id = ?').get(gatewayTxId, tenantId) : null;
-  if (!tx) {
-    const key = `bank:${reference || payment.reference}`;
-    tx = db.prepare('SELECT * FROM gateway_transactions WHERE provider = ? AND idempotency_key = ?').get('bank_transfer', key);
+  const amount = Math.round(Number(amountCents));
+  if (!Number.isInteger(amount) || amount <= 0) fail(400, 'Amount must be positive integer cents');
+  const ref = String(reference || '').trim();
+  if (!ref && !gatewayTxId) fail(400, 'Bank reference is required');
+  const key = `bank:${ref}`;
+  let tx = gatewayTxId
+    ? db.prepare('SELECT * FROM gateway_transactions WHERE id = ? AND tenant_id = ?').get(gatewayTxId, tenantId)
+    : db.prepare("SELECT * FROM gateway_transactions WHERE provider = 'bank_transfer' AND idempotency_key = ? AND tenant_id = ?").get(key, tenantId);
+  if (tx && tx.status === 'verified') {
+    const existingPayment = db.prepare(`SELECT p.* FROM payments p JOIN reconciliation_entries r ON r.payment_id = p.id
+      WHERE r.gateway_transaction_id = ? AND r.tenant_id = ? ORDER BY r.id DESC LIMIT 1`).get(tx.id, tenantId);
+    return { duplicate: true, payment: existingPayment || null, transaction: tx };
   }
+  if (invoiceId) {
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ? AND tenant_id = ?').get(invoiceId, subscriberId, tenantId);
+    if (!inv) fail(404, 'Invoice not found for this subscriber');
+    if (['paid', 'void'].includes(inv.status)) fail(400, 'Invoice is already settled or void');
+    const due = Number(inv.total_cents || 0) - Number(inv.paid_cents || 0);
+    if (due <= 0 || amount > due) fail(400, 'Amount exceeds invoice balance');
+  } else if (amount > Math.max(0, Number(sub.balance_cents || 0)) + 1) {
+    fail(400, 'Amount exceeds subscriber balance');
+  }
+  if (tx && Number(tx.amount_cents) !== amount) fail(400, 'Reconciliation amount does not match the pending transaction');
+  const payment = recordPayment({ subscriberId, invoiceId, amountCents: amount,
+    method: 'bank_transfer', referenceNo: ref || tx?.external_id || '', notes: 'Verified bank transfer', userId, tenantId });
   if (!tx) {
     const r = db.prepare(`INSERT INTO gateway_transactions
       (tenant_id, provider, external_id, idempotency_key, subscriber_id, invoice_id, amount_cents, currency,
        status, signature_valid, verified_at, created_at, updated_at)
       VALUES (?, 'bank_transfer', ?, ?, ?, ?, ?, ?, 'verified', 0, ?, ?, ?)`)
-      .run(tenantId, String(reference || payment.reference), `bank:${reference || payment.reference}`,
-        subscriberId, payment.invoice_id, payment.amount_cents, getSettings().currency, now(), now(), now());
+      .run(tenantId, ref || payment.reference, key, subscriberId, payment.invoice_id, payment.amount_cents, getSettings().currency || 'USD', now(), now(), now());
     tx = db.prepare('SELECT * FROM gateway_transactions WHERE id = ?').get(Number(r.lastInsertRowid));
   } else {
     db.prepare("UPDATE gateway_transactions SET status='verified', verified_at=?, updated_at=? WHERE id=?").run(now(), now(), tx.id);
   }
   db.prepare(`INSERT INTO reconciliation_entries (tenant_id, gateway_transaction_id, payment_id, status, note, created_at)
     VALUES (?, ?, ?, 'matched', 'Manual bank verification', ?)`).run(tenantId, tx.id, payment.id, now());
-  audit(userId, 'gateway.bank_reconcile', 'payment', payment.id, { reference });
+  audit(userId, 'gateway.bank_reconcile', 'payment', payment.id, { reference: ref });
   return { payment, transaction: tx };
 }

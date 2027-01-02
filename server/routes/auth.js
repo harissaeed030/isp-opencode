@@ -5,12 +5,13 @@ import {
   signToken, signTwoFactorChallenge, verifyTwoFactorChallenge,
   publicUser, authRequired, touchLogin,
 } from '../auth.js';
-import { asyncHandler, requireFields, strVal, fail } from '../lib/http.js';
+import { asyncHandler, requireFields, strVal, fail, validatePasswordStrength } from '../lib/http.js';
 import {
   authRateLimit, checkLoginLockout, recordFailedLogin, resetFailedLogins,
   createSession, loginHistoryRow, revokeAllSessions, securityEvent,
+  enforcePasswordNotReused, rememberPassword,
 } from '../services/security.js';
-import { verifyTotp, safeEqual } from '../services/crypto.js';
+import { verifyTotp } from '../services/crypto.js';
 
 export const authRouter = Router();
 
@@ -87,8 +88,9 @@ authRouter.post('/change-password', authRequired, asyncHandler((req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!verifyPassword(String(req.body.current_password), user.password_hash)) fail(400, 'Current password is incorrect');
   const pw = String(req.body.new_password);
-  if (pw.length < 8) fail(400, 'New password must be at least 8 characters');
-  if (safeEqual(pw, String(req.body.current_password))) fail(400, 'New password must differ from the current password');
+  validatePasswordStrength(pw);
+  enforcePasswordNotReused(user.id, pw);
+  rememberPassword(user);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), user.id);
   revokeAllSessions(user.id);
   audit(user.id, 'auth.change_password', 'user', user.id, {}, req.ip);

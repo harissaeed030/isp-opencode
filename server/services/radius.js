@@ -158,16 +158,16 @@ function lookupNas(ip) {
   return undefined;
 }
 
-function lookupSubscriber(username) {
+function lookupSubscriber(username, tenantId) {
   return db.prepare(`SELECT s.*, p.name AS plan_name, p.code AS plan_code, p.download_mbps, p.upload_mbps, p.data_cap_gb, p.burst_ratio, p.vlan_id
                      FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id
-                     WHERE s.pppoe_username = ?`).get(username);
+                     WHERE s.pppoe_username = ? AND s.tenant_id = ?`).get(username, tenantId);
 }
 
-function lookupVoucher(code) {
+function lookupVoucher(code, tenantId) {
   return db.prepare(`SELECT v.*, p.code AS plan_code, p.download_mbps, p.upload_mbps, p.vlan_id
                      FROM vouchers v LEFT JOIN plans p ON p.id = v.plan_id
-                     WHERE v.code = ?`).get(code);
+                     WHERE v.code = ? AND v.tenant_id = ?`).get(code, tenantId);
 }
 
 const rateBuckets = new Map();
@@ -275,8 +275,9 @@ export class RadiusServer {
     const userPassAttr = attrs.get(ATTR.USER_PASSWORD)?.[0];
     const chapPass = attrs.get(ATTR.CHAP_PASSWORD)?.[0];
     const chapChallenge = attr1(attrs, ATTR.CHAP_CHALLENGE);
-    const sub = lookupSubscriber(username);
-    const voucher = sub ? null : lookupVoucher(username);
+    const tenantId = nas.tenant_id || 1;
+    const sub = lookupSubscriber(username, tenantId);
+    const voucher = sub ? null : lookupVoucher(username, tenantId);
     const sock = this.sockets[0];
     let reason = '';
     let expectedPassword = '';
@@ -342,8 +343,15 @@ export class RadiusServer {
     if (framedIp) replyAttrs.push([ATTR.FRAMED_IP_ADDRESS, framedIp]);
 
     if (voucher) {
-      db.prepare(`UPDATE vouchers SET used_count = used_count + 1,
-        status = CASE WHEN used_count + 1 >= max_sessions THEN 'used' ELSE status END WHERE id = ?`).run(voucher.id);
+      const upd = db.prepare(`UPDATE vouchers SET used_count = used_count + 1,
+        status = CASE WHEN used_count + 1 >= max_sessions THEN 'used' ELSE status END
+        WHERE id = ? AND used_count < max_sessions`).run(voucher.id);
+      if (Number(upd.changes || 0) !== 1) {
+        const reason = 'Voucher already used';
+        this.onEvent({ type: 'access_reject', username, nas_id: nas.id, reason, ip: rinfo.address });
+        this.send(sock, RADIUS_CODES.ACCESS_REJECT, id, reqAuth, [[ATTR.REPLY_MESSAGE, reason]], nas.radius_secret, rinfo);
+        return;
+      }
     }
     db.prepare('UPDATE nas_devices SET last_seen_at = ? WHERE id = ?').run(now(), nas.id);
     this.onEvent({ type: 'access_accept', username, subscriber_id: sub?.id ?? null, nas_id: nas.id, ip: rinfo.address });
@@ -360,32 +368,33 @@ export class RadiusServer {
     const outPkts = Number(attr1(attrs, ATTR.ACCT_OUTPUT_PACKETS) || 0);
     const duration = Number(attr1(attrs, ATTR.ACCT_SESSION_TIME) || 0);
     const cause = attr1(attrs, ATTR.ACCT_TERMINATE_CAUSE);
-    const sub = lookupSubscriber(username);
+    const tenantId = nas.tenant_id || 1;
+    const sub = lookupSubscriber(username, tenantId);
     const ts = now();
     const sock = this.sockets[1];
 
     db.prepare('UPDATE nas_devices SET last_seen_at = ? WHERE id = ?').run(ts, nas.id);
 
-    const existing = db.prepare('SELECT * FROM radius_sessions WHERE session_id = ?').get(sessionId);
+    const existing = db.prepare('SELECT * FROM radius_sessions WHERE session_id = ? AND tenant_id = ?').get(sessionId, tenantId);
     if (!existing) {
       db.prepare(`INSERT INTO radius_sessions
-        (session_id, subscriber_id, nas_id, username, calling_station_id, framed_ip_address, nas_port,
+        (tenant_id, session_id, subscriber_id, nas_id, username, calling_station_id, framed_ip_address, nas_port,
          start_time, update_time, stop_time, input_octets, output_octets, input_packets, output_packets,
          duration_sec, status, terminate_cause)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(sessionId, sub?.id ?? null, nas.id, username, String(attr1(attrs, ATTR.CALLING_STATION_ID) || ''),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(tenantId, sessionId, sub?.id ?? null, nas.id, username, String(attr1(attrs, ATTR.CALLING_STATION_ID) || ''),
           String(attr1(attrs, ATTR.FRAMED_IP_ADDRESS) || ''), Number(attr1(attrs, ATTR.NAS_PORT) || 0),
           ts, ts, statusType === 2 ? ts : null, input, output, inPkts, outPkts, duration,
           statusType === 2 ? 'stopped' : 'active', cause ? String(cause) : null);
     } else if (statusType === 2) {
       db.prepare(`UPDATE radius_sessions SET update_time = ?, stop_time = ?, input_octets = ?, output_octets = ?,
                   input_packets = ?, output_packets = ?, duration_sec = ?, status = 'stopped', terminate_cause = ?
-                  WHERE session_id = ?`)
-        .run(ts, ts, input, output, inPkts, outPkts, duration, cause ? String(cause) : null, sessionId);
+                  WHERE session_id = ? AND tenant_id = ?`)
+        .run(ts, ts, input, output, inPkts, outPkts, duration, cause ? String(cause) : null, sessionId, tenantId);
     } else {
       db.prepare(`UPDATE radius_sessions SET update_time = ?, input_octets = ?, output_octets = ?,
-                  input_packets = ?, output_packets = ?, duration_sec = ? WHERE session_id = ?`)
-        .run(ts, input, output, inPkts, outPkts, duration, sessionId);
+                  input_packets = ?, output_packets = ?, duration_sec = ? WHERE session_id = ? AND tenant_id = ?`)
+        .run(ts, input, output, inPkts, outPkts, duration, sessionId, tenantId);
     }
 
     this.onEvent({ type: `acct_${statusType}`, session_id: sessionId, username, nas_id: nas.id, input, output });
@@ -396,9 +405,10 @@ export class RadiusServer {
   handleDisconnect(id, reqAuth, attrs, nas, rinfo) {
     const username = String(attr1(attrs, ATTR.USER_NAME) || '');
     const sessionId = attr1(attrs, ATTR.ACCT_SESSION_ID);
+    const tenantId = nas.tenant_id || 1;
     const row = sessionId
-      ? db.prepare("SELECT * FROM radius_sessions WHERE session_id = ? AND status = 'active'").get(String(sessionId))
-      : db.prepare("SELECT * FROM radius_sessions WHERE username = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(username);
+      ? db.prepare("SELECT * FROM radius_sessions WHERE session_id = ? AND tenant_id = ? AND status = 'active'").get(String(sessionId), tenantId)
+      : db.prepare("SELECT * FROM radius_sessions WHERE username = ? AND tenant_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(username, tenantId);
     const sock = this.sockets[2] || this.sockets[0];
     if (!row) {
       this.send(sock, RADIUS_CODES.DISCONNECT_NAK, id, reqAuth, [[ATTR.REPLY_MESSAGE, 'Active session not found']], nas.radius_secret, rinfo);

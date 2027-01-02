@@ -1178,6 +1178,46 @@ const MIGRATIONS = [
         'invoice,billing,due date,payment,tax', ts, ts);
     },
   },
+  {
+    version: 16,
+    name: 'password_history_and_security_settings',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS password_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          password_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_password_history_user ON password_history(user_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_password_history_tenant ON password_history(tenant_id);
+      `);
+      db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('security_password_history', '5')").run();
+    },
+  },
+  {
+    version: 17,
+    name: 'external_api_usage_tracking',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS api_request_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          api_key_id INTEGER REFERENCES api_keys(id) ON DELETE SET NULL,
+          method TEXT NOT NULL,
+          path TEXT NOT NULL,
+          status_code INTEGER NOT NULL,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          ip_address TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_request_log_key_created ON api_request_log(api_key_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_api_request_log_tenant_created ON api_request_log(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
+      `);
+    },
+  },
 ];
 
   function runMigrations() {

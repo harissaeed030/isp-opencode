@@ -3,11 +3,12 @@ import { Router } from 'express';
 import { db, now, nextNumber, getSettings, audit } from '../db.js';
 import { portalRequired, signPortalToken } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, enumVal, moneyVal, paginate } from '../lib/http.js';
-import { decorateInvoice, recordPayment } from '../services/billing.js';
+import { decorateInvoice } from '../services/billing.js';
 import { getQuotaRows, currentPeriod } from '../services/quotas.js';
 import { publicGatewayInfo, createCheckout } from '../services/payments/gateways.js';
 import { buildPdf } from '../lib/pdf.js';
-import { tenantBranding } from '../services/tenancy.js';
+import { tenantBranding, publicOrgInfo } from '../services/tenancy.js';
+import { authRateLimit } from '../services/security.js';
 import { dispatchEvent } from '../services/communications.js';
 
 export const portalRouter = Router();
@@ -18,7 +19,7 @@ const eq = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
-portalRouter.post('/login', asyncHandler((req, res) => {
+portalRouter.post('/login', authRateLimit, asyncHandler((req, res) => {
   const settings = getSettings();
   if (settings.portal_enabled !== 'true') fail(403, 'Customer portal is disabled');
   const account = strVal(req.body.account_no, 'account_no', { max: 120, required: true });
@@ -26,7 +27,14 @@ portalRouter.post('/login', asyncHandler((req, res) => {
   const sub = db.prepare('SELECT * FROM subscribers WHERE LOWER(account_no) = LOWER(?) OR LOWER(pppoe_username) = LOWER(?)')
     .get(account, account);
   if (!sub || !eq(password, sub.pppoe_password)) fail(401, 'Invalid account number or password');
-  audit(null, 'portal.login', 'subscriber', sub.id, {}, req.ip);
+  if (['suspended', 'terminated'].includes(String(sub.status || '').toLowerCase())) {
+    fail(403, 'Account is not active. Please contact support.');
+  }
+  const tenant = db.prepare('SELECT status, subscription_expires_at FROM tenants WHERE id = ?').get(sub.tenant_id || 1);
+  if (tenant && (tenant.status !== 'active' || (tenant.subscription_expires_at && Date.parse(tenant.subscription_expires_at) < Date.now()))) {
+    fail(403, 'Service is temporarily unavailable. Please contact support.');
+  }
+  audit(null, 'portal.login', 'subscriber', sub.id, {}, req.ip, sub.tenant_id || 1);
   res.json({
     token: signPortalToken(sub.id),
     subscriber: { id: sub.id, account_no: sub.account_no, full_name: sub.full_name, status: sub.status },
@@ -51,13 +59,13 @@ portalRouter.get('/me', asyncHandler((req, res) => {
     active_sessions: db.prepare("SELECT COUNT(*) AS c FROM radius_sessions WHERE subscriber_id = ? AND status = 'active'").get(s.id).c,
     unread_notifications: db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE subscriber_id = ?').get(s.id).c,
   };
+  const org = publicOrgInfo(s.tenant_id);
   res.json({
     subscriber: s,
     stats,
     org: {
-      name: tenantBranding(s.tenant_id).org_name || settings.org_name, tagline: settings.org_tagline,
-      email: settings.org_email, phone: settings.org_phone, address: settings.org_address,
-      currency: settings.currency, currency_symbol: settings.currency_symbol,
+      name: org.name, tagline: org.org_tagline, email: org.org_email, phone: org.org_phone,
+      address: org.org_address, currency: org.currency, currency_symbol: org.currency_symbol,
     },
     features: {
       payments: settings.portal_allow_payments === 'true',
@@ -72,8 +80,12 @@ portalRouter.put('/profile', asyncHandler((req, res) => {
   const updates = [];
   const params = [];
   for (const key of allowed) if (req.body?.[key] !== undefined) {
+    const value = strVal(req.body[key], key, { max: key === 'address' ? 300 : 160 });
+    if (key === 'email' && value && !/^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/.test(value)) {
+      fail(400, 'Enter a valid email address');
+    }
     updates.push(`${key} = ?`);
-    params.push(strVal(req.body[key], key, { max: key === 'address' ? 300 : 160 }));
+    params.push(value);
   }
   if (!updates.length) fail(400, 'No profile fields supplied');
   db.prepare(`UPDATE subscribers SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(now(), ...params, mySub(req));
@@ -94,7 +106,7 @@ portalRouter.get('/invoices/:id', asyncHandler((req, res) => {
   if (!inv) fail(404, 'Invoice not found');
   const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id').all(inv.id);
   const payments = db.prepare('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC').all(inv.id);
-  res.json({ invoice: { ...decorateInvoice(inv), items, payments }, org: getSettings() });
+  res.json({ invoice: { ...decorateInvoice(inv), items, payments }, org: publicOrgInfo(req.portalSubscriber.tenant_id) });
 }));
 
 portalRouter.get('/payments', asyncHandler((req, res) => {
@@ -109,22 +121,35 @@ portalRouter.get('/payments', asyncHandler((req, res) => {
 portalRouter.post('/payments', asyncHandler((req, res) => {
   if (getSettings().portal_allow_payments !== 'true') fail(403, 'Online payments are disabled');
   const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
-  const method = enumVal(req.body.method, ['card', 'bank_transfer', 'mobile_money', 'cash', 'other'], 'method', 'card');
+  const method = enumVal(req.body.method, ['card', 'bank_transfer', 'mobile_money'], 'method', 'card');
+  const tenantId = req.portalSubscriber.tenant_id || 1;
   let invoiceId = req.body.invoice_id ? intVal(req.body.invoice_id, 'invoice_id', { min: 1 }) : null;
   const inv = invoiceId
     ? db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(invoiceId, mySub(req))
     : db.prepare("SELECT * FROM invoices WHERE subscriber_id = ? AND status IN ('unpaid','partial') ORDER BY due_date ASC LIMIT 1").get(mySub(req));
   if (invoiceId && !inv) fail(404, 'Invoice not found');
+  if (inv && ['paid', 'void'].includes(inv.status)) fail(400, 'Invoice is not payable');
   const due = inv ? inv.total_cents - inv.paid_cents : Math.max(0, db.prepare('SELECT balance_cents FROM subscribers WHERE id = ?').get(mySub(req)).balance_cents);
   if (due <= 0) fail(400, 'No outstanding balance to pay');
   if (amountCents > due) fail(400, `Amount exceeds outstanding balance (${(due / 100).toFixed(2)})`);
-  const payment = recordPayment({
-    subscriberId: mySub(req), invoiceId: inv?.id ?? null, amountCents, method,
-    referenceNo: strVal(req.body.reference_no, 'reference_no', { max: 100 }),
-    notes: 'Submitted via customer portal', userId: null,
+  // Portal submissions are payment claims only. Staff/gateway verification settles real payments.
+  const reference = strVal(req.body.reference_no, 'reference_no', { max: 100, def: '' });
+  const extId = `PORTAL-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const currency = publicOrgInfo(tenantId).currency || 'USD';
+  const r = db.prepare(`INSERT INTO gateway_transactions
+    (tenant_id, provider, external_id, idempotency_key, subscriber_id, invoice_id, amount_cents, currency,
+     status, signature_valid, raw_payload, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`)
+    .run(tenantId, method === 'bank_transfer' ? 'bank_transfer' : method, extId, `portal:${extId}`, mySub(req),
+      inv?.id ?? null, amountCents, currency, JSON.stringify({ source: 'portal', method, reference }), now(), now());
+  const txId = Number(r.lastInsertRowid);
+  audit(null, 'portal.payment_claim', 'gateway_transaction', txId, { subscriber_id: mySub(req), amount_cents: amountCents }, req.ip, tenantId);
+  res.status(201).json({
+    payment: { id: txId, amount_cents: amountCents, status: 'pending', method, invoice_id: inv?.id ?? null },
+    transaction: db.prepare('SELECT * FROM gateway_transactions WHERE id = ?').get(txId),
+    status: 'pending',
+    message: 'Payment claim submitted for verification.',
   });
-  audit(null, 'portal.payment', 'payment', payment.id, { subscriber_id: mySub(req) }, req.ip);
-  res.status(201).json({ payment });
 }));
 
 portalRouter.get('/sessions', asyncHandler((req, res) => {
@@ -227,13 +252,29 @@ portalRouter.post('/checkout', asyncHandler((req, res) => {
   if (getSettings().portal_allow_payments !== 'true') fail(403, 'Online payments are disabled');
   const provider = enumVal(req.body.provider, ['jazzcash', 'easypaisa', 'bank_transfer'], 'provider');
   const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
+  const invoiceId = req.body.invoice_id ? intVal(req.body.invoice_id, 'invoice_id', { min: 1 }) : null;
+  let invoice = null;
+  if (invoiceId) {
+    invoice = db.prepare('SELECT * FROM invoices WHERE id = ? AND subscriber_id = ?').get(invoiceId, mySub(req));
+    if (!invoice) fail(404, 'Invoice not found');
+    if (['paid', 'void'].includes(invoice.status)) fail(400, 'Invoice is not payable');
+    const due = invoice.total_cents - invoice.paid_cents;
+    if (due <= 0) fail(400, 'Invoice has no outstanding balance');
+    if (amountCents > due) fail(400, `Amount exceeds invoice balance (${(due / 100).toFixed(2)})`);
+  } else {
+    const balance = Math.max(0, db.prepare('SELECT balance_cents FROM subscribers WHERE id = ?').get(mySub(req)).balance_cents);
+    if (balance <= 0) fail(400, 'No outstanding balance to pay');
+    if (amountCents > balance) fail(400, 'Amount exceeds outstanding balance');
+  }
+  const idempotencyKey = req.body.idempotency_key ? strVal(req.body.idempotency_key, 'idempotency_key', { max: 120 }) : null;
   const result = createCheckout(provider, {
     tenantId: req.portalSubscriber.tenant_id || 1,
     subscriberId: mySub(req),
-    invoiceId: req.body.invoice_id ? intVal(req.body.invoice_id, 'invoice_id', { min: 1 }) : null,
+    invoiceId,
     amountCents,
+    idempotencyKey,
   });
-  audit(null, 'portal.checkout', 'gateway_transaction', result.transaction.id, { provider }, req.ip);
+  audit(null, 'portal.checkout', 'gateway_transaction', result.transaction.id, { provider }, req.ip, req.portalSubscriber.tenant_id || 1);
   res.status(201).json(result);
 }));
 

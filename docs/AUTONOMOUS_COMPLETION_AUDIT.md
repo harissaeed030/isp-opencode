@@ -8,14 +8,14 @@ Branch: `feature/autonomous-phase-15` (merged with `main` `2698de6`, which inclu
 | Check | Command | Result |
 | --- | --- | --- |
 | Client typecheck | `corepack pnpm exec tsc -p client/tsconfig.json --noEmit` | Pass (no errors) |
-| Production build | `corepack pnpm build` | Pass (Vite build; bundle size warning only) |
+| Production build | `corepack pnpm build` | Pass (Vite build with route-level lazy chunks, no chunk warning) |
 | AI tests | `node --test tests/ai.test.js` | 9/9 pass |
 | KB + search tests | `node --test tests/kb.test.js` | 5/5 pass |
 | Production/health tests | `node --test tests/production.test.js` | 3/3 pass |
 | Tenant isolation tests | `node --test tests/tenant_isolation.test.js` | 9/9 pass |
 | Phase 14.5 warehouse tests | `node --test tests/phase14_5.test.js` | 10/10 pass |
-| Full suite | `node --test tests/*.test.js` | **82/82 pass** |
-| Migration status | `node -e "import('./server/db.js').then(m => console.log(m.migrationStatus()))"` | latest = 15; idempotent re-run applies 0 |
+| Full suite | `node --test tests/*.test.js` | **92/92 pass** |
+| Migration status | `node -e "import('./server/db.js').then(m => console.log(m.migrationStatus()))"` | latest = 17; idempotent re-run applies 0 |
 
 ### Date-Sensitive FUP Test — Fixed
 
@@ -24,7 +24,7 @@ previously failed near month start because seeded RADIUS sessions could all land
 month, leaving the current billing period with zero usage and no quota alerts. This was reproduced
 on unmodified `main`. Fixed in `server/seed.js` by clamping demo session start times into the
 current billing month; the test was not weakened or deleted and now passes, bringing the full
-suite to 82/82 after merging main/Phase 14.5.
+suite to 92/92 after merging main/Phase 14.5 and Phase 15g hardening.
 
 ## Delivered on This Branch
 
@@ -106,8 +106,21 @@ suite to 82/82 after merging main/Phase 14.5.
   table-rebuild migration.
 - No production deployment, secret rotation, destructive data action, or PR merge was performed.
 
+## Phase 15g Security & Feature Hardening (current uncommitted verification pass)
+
+- Automated backend/security and frontend completeness audits were performed read-only, then their
+  P0/P1 findings were fixed in code (see `docs/MASTER_IMPLEMENTATION_ROADMAP.md` §15g).
+- Added `tests/phase15_security.test.js` (10 tests) covering migrations v16/v17, settings/policy
+  validation, non-enumerating password reset, password history, `/api/v1` API-key auth/rate quotas
+  and tenant isolation, pending portal payment claims, backup redaction/restore escalation checks,
+  NAS/PPPoE secret redaction, public status projection and gateway webhook timestamp enforcement.
+- Full verification: `tsc --noEmit` pass, `pnpm build` pass, `node --test tests/*.test.js` 92/92 pass.
+- Remaining honest limitations: global `settings` and global unique columns shared across tenants,
+  per-process in-memory rate limiters/RADIUS events,
+  and external vendor/hardware integrations needing live credentials.
+
 ## Post-Audit Fix
 
 - `server/seed.js`: demo RADIUS session timestamps are clamped to the current billing month so
   FUP/quota evaluation always has current-period usage regardless of calendar date. Full suite now
-  passes 82/82 after the Phase 14.5 merge.
+  passes 92/92 after the Phase 14.5 merge and Phase 15g security hardening.

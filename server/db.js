@@ -387,6 +387,7 @@ export const DEFAULT_SETTINGS = {
   security_session_hours: '168',
   security_max_failed_logins: '5',
   security_lockout_minutes: '15',
+  security_password_history: '5',
   gateway_jazzcash_enabled: 'false',
   gateway_easypaisa_enabled: 'false',
   gateway_bank_transfer_enabled: 'false',
@@ -418,13 +419,13 @@ export function audit(userId, action, entityType = '', entityId = '', details = 
 }
 
 export function nextNumber(table, column, prefix) {
-  const last = db.prepare(`SELECT ${column} FROM ${table} ORDER BY id DESC LIMIT 1`).get();
-  let seq = 1;
-  if (last) {
-    const match = String(last[column]).match(/(\d+)$/);
-    if (match) seq = Number(match[1]) + 1;
+  const rows = db.prepare(`SELECT ${column} AS value FROM ${table} WHERE ${column} LIKE ?`).all(`${prefix}-%`);
+  let max = 0;
+  for (const row of rows) {
+    const match = String(row.value).match(/(\d+)$/);
+    if (match) max = Math.max(max, Number(match[1]));
   }
-  return `${prefix}-${String(seq).padStart(5, '0')}`;
+  return `${prefix}-${String(max + 1).padStart(5, '0')}`;
 }
 
 export function isEmpty() {

@@ -78,7 +78,7 @@ export default function KnowledgeBase() {
       else await api('/kb/categories', { method: 'POST', body });
       toast(catForm.id ? 'Category updated' : 'Category created');
       setCatForm(null); loadCats();
-    } catch (e: any) { toast(e.message, 'error'); }
+    } catch (e: any) { if (e.status === 403) setCanWrite(false); toast(e.message, 'error'); }
   };
 
   const deleteArticle = async () => {
@@ -86,7 +86,7 @@ export default function KnowledgeBase() {
     try {
       await api(`/kb/articles/${remove.id}`, { method: 'DELETE' });
       toast('Article deleted'); setRemove(null); loadArticles(); loadCats();
-    } catch (e: any) { toast(e.message, 'error'); }
+    } catch (e: any) { if (e.status === 403) setCanWrite(false); toast(e.message, 'error'); }
   };
 
   const deleteCategory = async () => {
@@ -94,7 +94,7 @@ export default function KnowledgeBase() {
     try {
       await api(`/kb/categories/${removeCat.id}`, { method: 'DELETE' });
       toast('Category deleted'); setRemoveCat(null); loadCats(); loadArticles();
-    } catch (e: any) { toast(e.message, 'error'); }
+    } catch (e: any) { if (e.status === 403) setCanWrite(false); toast(e.message, 'error'); }
   };
 
   const openView = async (id: number) => {
@@ -123,10 +123,12 @@ export default function KnowledgeBase() {
       <div><h1 className="page-title">Knowledge Base</h1>
         <p className="page-desc">SOPs and troubleshooting guides for staff — published articles are also searchable in the customer portal and by the Support AI agent.</p></div>
       <div className="row" style={{ gap: 8 }}>
-        <button className="btn btn-sm" onClick={() => setCatForm({ id: 0, name: '', description: '', sort_order: String(categories.length + 1) })}>
-          <FolderPlus size={14} /> New Category
-        </button>
-        <button className="btn btn-primary btn-sm" onClick={() => setForm({ ...emptyForm })}><Plus size={14} /> New Article</button>
+        {canWrite ? <>
+          <button className="btn btn-sm" onClick={() => setCatForm({ id: 0, name: '', description: '', sort_order: String(categories.length + 1) })}>
+            <FolderPlus size={14} /> New Category
+          </button>
+          <button className="btn btn-primary btn-sm" onClick={() => setForm({ ...emptyForm })}><Plus size={14} /> New Article</button>
+        </> : <span className="cell-sub">Read-only access</span>}
       </div>
     </div>
 
@@ -165,8 +167,8 @@ export default function KnowledgeBase() {
             <td className="cell-sub">{dateTime(a.updated_at)}</td>
             <td><div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
               <button className="icon-btn" title="View article" onClick={() => openView(a.id)}><Eye size={15} /></button>
-              <button className="icon-btn" title="Edit article" onClick={() => editArticle(a)}><Edit3 size={15} /></button>
-              <button className="icon-btn" title="Delete article" onClick={() => setRemove(a)}><Trash2 size={15} /></button>
+              {canWrite && <><button className="icon-btn" title="Edit article" onClick={() => editArticle(a)}><Edit3 size={15} /></button>
+              <button className="icon-btn" title="Delete article" onClick={() => setRemove(a)}><Trash2 size={15} /></button></>}
             </div></td>
           </tr>)}
           {!loading && articles.length === 0 && <tr><td colSpan={7}><Empty text="No knowledge base articles match your filters" /></td></tr>}
@@ -186,8 +188,8 @@ export default function KnowledgeBase() {
             <td className="text-right tabular">{c.article_count}</td>
             <td className="text-right tabular">{c.sort_order}</td>
             <td><div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-              <button className="icon-btn" title="Edit category" onClick={() => setCatForm({ id: c.id, name: c.name, description: c.description, sort_order: String(c.sort_order) })}><Edit3 size={15} /></button>
-              <button className="icon-btn" title="Delete category" onClick={() => setRemoveCat(c)}><Trash2 size={15} /></button>
+              {canWrite && <><button className="icon-btn" title="Edit category" onClick={() => setCatForm({ id: c.id, name: c.name, description: c.description, sort_order: String(c.sort_order) })}><Edit3 size={15} /></button>
+              <button className="icon-btn" title="Delete category" onClick={() => setRemoveCat(c)}><Trash2 size={15} /></button></>}
             </div></td>
           </tr>)}
           {!categories.length && <tr><td colSpan={5}><Empty text="No categories yet" /></td></tr>}

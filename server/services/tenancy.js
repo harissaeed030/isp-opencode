@@ -1,4 +1,4 @@
-import { db } from '../db.js';
+import { db, getSettings } from '../db.js';
 import { fail } from '../lib/http.js';
 import { isIpAllowed, securityEvent } from './security.js';
 
@@ -68,5 +68,23 @@ export function tenantBranding(tenantId) {
     brand_color: t.brand_color,
     brand_logo_url: t.brand_logo_url,
     subscription_plan: t.subscription_plan,
+  };
+}
+
+/** Allowlisted public organization/branding fields; never returns secrets or global policy. */
+export function publicOrgInfo(tenantId) {
+  const s = getSettings();
+  const b = tenantBranding(tenantId);
+  return {
+    name: b.org_name || s.org_name,
+    org_name: b.org_name || s.org_name,
+    org_tagline: s.org_tagline,
+    org_email: s.org_email,
+    org_phone: s.org_phone,
+    org_address: s.org_address,
+    currency: b.currency || s.currency,
+    currency_symbol: b.currency_symbol || s.currency_symbol,
+    brand_color: b.brand_color || '',
+    brand_logo_url: b.brand_logo_url || '',
   };
 }

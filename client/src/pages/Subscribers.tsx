@@ -43,7 +43,7 @@ export default function Subscribers({ navigate }: { navigate: (r: string) => voi
   const openNew = () => { setEditing(null); setForm({ ...blank, pppoe_password: `fib${Math.random().toString(36).slice(2, 10)}` }); setShowModal(true); };
   const openEdit = (s: Subscriber) => {
     setEditing(s);
-    setForm({ ...s, plan_id: s.plan_id ?? '', nas_id: s.nas_id ?? '', billing_day: String(s.billing_day), expires_at: s.expires_at || '' });
+    setForm({ ...s, pppoe_password: '', plan_id: s.plan_id ?? '', nas_id: s.nas_id ?? '', billing_day: String(s.billing_day), expires_at: s.expires_at || '' });
     setShowModal(true);
   };
 
@@ -51,7 +51,9 @@ export default function Subscribers({ navigate }: { navigate: (r: string) => voi
     e.preventDefault();
     setSaving(true);
     try {
-      const body = { ...form, plan_id: form.plan_id || null, nas_id: form.nas_id || null, billing_day: Number(form.billing_day) || 1 };
+      const body: any = { ...form, plan_id: form.plan_id || null, nas_id: form.nas_id || null, billing_day: Number(form.billing_day) || 1 };
+      // Editing without entering a new password keeps the existing PPPoE password.
+      if (editing && !String(body.pppoe_password || '').trim()) delete body.pppoe_password;
       if (editing) await api(`/subscribers/${editing.id}`, { method: 'PUT', body });
       else await api('/subscribers', { method: 'POST', body });
       toast(editing ? 'Subscriber updated' : 'Subscriber created');
@@ -146,7 +148,9 @@ export default function Subscribers({ navigate }: { navigate: (r: string) => voi
               {['active', 'suspended', 'pending', 'expired'].map((s) => <option key={s} value={s}>{s}</option>)}
             </select></Field>
             <Field label="PPPoE Username *"><input required value={form.pppoe_username} onChange={(e) => set('pppoe_username', e.target.value)} /></Field>
-            <Field label="PPPoE Password *"><input required value={form.pppoe_password} onChange={(e) => set('pppoe_password', e.target.value)} /></Field>
+            <Field label={editing ? 'PPPoE Password (optional)' : 'PPPoE Password *'} hint={editing ? 'Leave blank to keep the current password' : undefined}>
+              <input required={!editing} autoComplete="new-password" value={form.pppoe_password} onChange={(e) => set('pppoe_password', e.target.value)} />
+            </Field>
             <Field label="Static IP (optional)"><input value={form.static_ip} onChange={(e) => set('static_ip', e.target.value)} placeholder="203.0.113.25" /></Field>
             <Field label="MAC Address"><input value={form.mac_address} onChange={(e) => set('mac_address', e.target.value)} placeholder="AA:BB:CC:DD:EE:FF" /></Field>
             <Field label="NAS / Access Node"><select value={form.nas_id} onChange={(e) => set('nas_id', e.target.value)}>

@@ -8,7 +8,7 @@ multi-warehouse inventory via PR #2 + tenant isolation + production readiness + 
 
 **Ready for staging / controlled pilot; not declared fully production-live.**
 
-The application builds, typechecks, and passes 82/82 automated tests (including 10 Phase 14.5
+The application builds, typechecks, and passes 92/92 automated tests (including 10 Phase 14.5
 warehouse tests). Core security controls
 (tenant isolation, secret handling, RBAC, health probes, structured logging, backups) are in place.
 Live external integrations and deployment actions remain dependent on credentials, infrastructure,
@@ -19,8 +19,8 @@ and explicit human approval.
 | Area | Status | Notes |
 | --- | --- | --- |
 | Build & typecheck | Pass | `tsc -p client/tsconfig.json --noEmit`, `pnpm build` |
-| Automated tests | 82/82 pass | Includes Phase 14.5 warehouse suite and date-robust FUP seed fix |
-| Database migrations | Pass | Idempotent v1–v15; re-run applies 0; backward-compatible additive migrations |
+| Automated tests | 92/92 pass | Includes Phase 14.5 warehouse suite, Phase 15g security/API suite (10 tests), date-robust FUP seed fix |
+| Database migrations | Pass | Idempotent v1–v17; re-run applies 0; backward-compatible additive migrations |
 | Tenant isolation | Pass | Dedicated 9-test suite across legacy + new modules |
 | Secret management | Pass | Settings API masks/never returns secrets; env-only provider/payment/comms keys; logger redaction |
 | AuthN/AuthZ | Pass | JWT, RBAC permissions, lockout, 2FA/TOTP, session revocation, IP allowlist |
@@ -45,7 +45,10 @@ and explicit human approval.
 7. ~~Stabilize the date-sensitive FUP seed~~ — resolved: seeded sessions are clamped to the current billing month.
 8. Perform load testing and browser-based UI QA on target infrastructure.
 9. Review the global-unique-key limitation (`plans.code`, `account_no`, usernames) against SaaS plans.
-10. Obtain human approval before any deployment, secret rotation, or merge.
+10. Review the remaining architectural limitations: global `settings` and unique keys shared across
+    tenants, and in-memory per-process rate limiters / RADIUS event feed (multi-instance deployments
+    need shared stores).
+11. Obtain human approval before any deployment, secret rotation, or merge.
 
 ## Security Notes
 
@@ -53,4 +56,10 @@ and explicit human approval.
 - Error responses are JSON and do not include stack traces in production handling.
 - AI tools are read-only and tenant-scoped; no arbitrary SQL, shell, or write tools are exposed.
 - External AI calls send only tenant-scoped tool JSON summaries; provider errors fall back to local deterministic replies.
-- Tenant admins can export their own tenant's data only; full restore and demo reset are `super_admin`-only.
+- Tenant admins can export their own tenant's data only (staff credential hashes redacted); full
+  restore and demo reset are `super_admin`-only. Scoped restore rejects super-admin rows, verifies
+  checksum and protects existing staff credentials.
+- External `/api/v1` traffic requires a hashed API key bound to a tenant and rate plan; quota and
+  rate-limit rejections return HTTP 429 and are recorded in `api_request_log`.
+- Portal payments create pending verification claims; settlement only occurs through staff or
+  signed gateway webhooks with fresh timestamps and balance validation.
