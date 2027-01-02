@@ -259,3 +259,50 @@ portalRouter.get('/invoices/:id/pdf', asyncHandler((req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${inv.number}.pdf"`);
   res.send(buildPdf({ title: `Invoice ${inv.number}`, headers: ['Description', 'Amount'], rows, org }));
 }));
+
+// Knowledge base (tenant-scoped, published articles only)
+portalRouter.get('/kb', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const q = strVal(req.query.q, 'q', { max: 100 }).trim();
+  const params = [tenantId];
+  const terms = q ? q.split(/\s+/).filter(Boolean).slice(0, 6).map((term) => {
+    const like = `%${term}%`;
+    params.push(like, like, like, like);
+    return '(a.title LIKE ? OR a.summary LIKE ? OR a.body LIKE ? OR a.tags LIKE ?)';
+  }) : [];
+  const rows = q
+    ? db.prepare(`SELECT a.id, a.title, a.slug, a.summary, a.tags, a.views, c.name AS category_name
+        FROM kb_articles a LEFT JOIN kb_categories c ON c.id = a.category_id
+        WHERE a.tenant_id = ? AND a.status = 'published'
+          AND ${terms.join(' AND ')}
+        ORDER BY a.views DESC, a.updated_at DESC LIMIT 50`).all(...params)
+    : db.prepare(`SELECT a.id, a.title, a.slug, a.summary, a.tags, a.views, c.name AS category_name
+        FROM kb_articles a LEFT JOIN kb_categories c ON c.id = a.category_id
+        WHERE a.tenant_id = ? AND a.status = 'published'
+        ORDER BY c.sort_order, a.title LIMIT 50`).all(tenantId);
+  res.json({ data: rows });
+}));
+
+portalRouter.get('/kb/:id', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const row = db.prepare(`SELECT a.*, c.name AS category_name FROM kb_articles a
+    LEFT JOIN kb_categories c ON c.id = a.category_id
+    WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'published'`).get(id, tenantId);
+  if (!row) fail(404, 'Article not found');
+  db.prepare('UPDATE kb_articles SET views = views + 1 WHERE id = ?').run(id);
+  res.json({ article: { ...row, views: row.views + 1 } });
+}));
+
+portalRouter.post('/kb/:id/feedback', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const exists = db.prepare("SELECT id FROM kb_articles WHERE id = ? AND tenant_id = ? AND status = 'published'").get(id, tenantId);
+  if (!exists) fail(404, 'Article not found');
+  const helpful = req.body?.helpful === true || req.body?.helpful === 1 || req.body?.helpful === 'true';
+  db.prepare(helpful
+    ? 'UPDATE kb_articles SET helpful_count = helpful_count + 1 WHERE id = ?'
+    : 'UPDATE kb_articles SET not_helpful_count = not_helpful_count + 1 WHERE id = ?').run(id);
+  const row = db.prepare('SELECT helpful_count, not_helpful_count FROM kb_articles WHERE id = ?').get(id);
+  res.json({ ok: true, ...row });
+}));
