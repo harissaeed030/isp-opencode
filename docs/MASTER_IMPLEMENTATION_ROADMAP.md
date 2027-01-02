@@ -31,6 +31,7 @@ and what remains intentionally out of scope or blocked on external systems/appro
 | 15d | Knowledge base (staff + portal + AI tool), migration v15 seeded content | Done | `server/routes/kb.js`, `client/src/pages/KnowledgeBase.tsx`, portal Help tab, `tests/kb.test.js` (5 tests) |
 | 15e | Global quick search across modules (tenant-scoped) | Done | `server/routes/search.js`, topbar search in `Layout.tsx`, test in `tests/kb.test.js` |
 | 15f | Tracking docs, README accuracy pass | Done | This document plus audit, matrix and production report |
+| 15g | Security hardening, external REST API, password history, UI wiring fixes | Done | Migrations v16/v17, `server/services/api-platform.js`, `server/routes/public-api.js`, `tests/phase15_security.test.js` (10 tests), 92/92 full suite |
 
 ## Phase 15 Details
 
@@ -68,6 +69,31 @@ and what remains intentionally out of scope or blocked on external systems/appro
 - Global search queries subscribers, invoices, tickets, inventory and published KB articles in
   parallel, always filtered by tenant, with multi-term matching.
 
+### Security, external API and UI hardening (15g)
+- Migrations v16 (`password_history`, `security_password_history=5`) and v17 (`api_request_log`,
+  `api_keys` index); idempotent and backward-compatible.
+- Password strength + history enforcement across staff creation/update, SaaS staff and password
+  reset; super-admin accounts cannot be created/escalated by tenant admins; reset-token response
+  no longer enumerates users or exposes tokens; single-use token consumption is atomic.
+- External `/api/v1` read API authenticated by hashed `X-API-Key` / `Bearer isk_...` keys with
+  tenant-owned rate plans (burst, per-minute, monthly quota, HTTP 429) and request analytics
+  (`/api/ops/api-analytics`, `/api/ops/api-keys/:id/usage`). All requests including 429s are logged.
+- Portal payment submissions are pending claims only; settlement requires staff/gateway verification.
+  Gateway webhooks require a fresh timestamp, validate tenant-owned invoice/subscriber references,
+  cap settlement to invoice balance and reject duplicates/replays.
+- Backup exports redact staff credential hashes; scoped restore rejects super-admin rows, validates
+  checksum and PK ownership before a transactional upsert that preserves existing credentials.
+- NAS `radius_secret` and subscriber `pppoe_password` are redacted from staff JSON; FreeRADIUS
+  config generation and NAS mutation are admin/technician-gated; public status events omit
+  `creator_name` and expose allowlisted org branding only.
+- RADIUS authentication/accounting/disconnect are tenant-attributed and tenant-scoped; voucher
+  use increments atomically; SMTP addresses are validated against header injection; monitoring
+  probes validate hosts and verify TLS by default.
+- Frontend fixes: EnterpriseBilling gateway transactions/reconciliations/mandates consume the real
+  `/api/gateways` payload, Security policy keys/RBAC gating, Settings password rules, Notifications
+  admin-only rule saving, AI cost and budget display, KnowledgeBase `canWrite` gating, Warehouse
+  manager selector, Ops editing and API analytics/usage views.
+
 ## Deferred / External Items (Honest Status)
 
 - **Live external integrations** (MikroTik RouterOS, OLT SSH/SNMP, TR-069 ACS push, JazzCash,
@@ -78,12 +104,15 @@ and what remains intentionally out of scope or blocked on external systems/appro
 - **Browser visual QA**: no headless browser/Chromium is available in this environment, so UI
   changes were verified by TypeScript typecheck and production build, not screenshots.
 - **Multi-warehouse inventory**: merged into `main` via PR #2 (`2698de6`) and integrated into this
-  branch; 10/10 Phase 14.5 tests and full suite 82/82 pass.
+  branch; 10/10 Phase 14.5 tests and full suite 92/92 pass.
+- **Known architectural limitations**: the `settings` table and global unique indexes
+  (`plans.code`, `account_no`, usernames) are shared across tenants; rate limiters and the RADIUS
+  event feed are in-memory per process. A future migration is needed for fully per-tenant isolation.
 - **Cross-tenant global unique keys**: `plans.code`, subscriber `account_no` and usernames remain
   globally unique by schema design; conflicts return clear 409 responses rather than being silently
   allowed. Per-tenant uniqueness would require a future table rebuild migration.
 - **Date-sensitive FUP test (resolved)**: seeded RADIUS sessions are now clamped to the current
   billing month in `server/seed.js`, so quota evaluation has current-period usage and the FUP test
-  passes on any calendar date (full suite 82/82 after merge).
+  passes on any calendar date (full suite 92/92 after merge and Phase 15g hardening).
 - **Demo credentials** must be changed/removed before real production exposure; no secret rotation
   or deployment was performed.

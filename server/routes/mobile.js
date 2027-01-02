@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { db, now, audit } from '../db.js';
+import { db, now, audit, nextNumber, getSettings } from '../db.js';
 import { portalRequired } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, moneyVal, enumVal } from '../lib/http.js';
 
@@ -42,6 +42,7 @@ mobileRouter.get('/usage', asyncHandler((req, res) => {
   if (!sub) return res.status(401).json({ error: 'Portal session required' });
 
   const period = strVal(req.query.period, 'period', { max: 7 }) || new Date().toISOString().slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) fail(400, 'period must be in YYYY-MM format');
   const since = `${period}-01`;
   const next = new Date(since + 'T00:00:00Z');
   next.setUTCMonth(next.getUTCMonth() + 1);
@@ -113,12 +114,15 @@ mobileRouter.post('/payments', asyncHandler((req, res) => {
   const amountCents = moneyVal(req.body.amount, 'amount', { required: true });
   // Mobile can only submit a bank-transfer claim for staff verification.
   // It must NOT self-record settled payments (security/audit rule).
+  const balance = Number(db.prepare('SELECT balance_cents FROM subscribers WHERE id = ?').get(sub.id)?.balance_cents || 0);
+  if (balance > 0 && amountCents > balance) fail(400, 'Amount exceeds outstanding balance');
   const reference = strVal(req.body.reference, 'reference', { max: 120, def: 'mobile-app' });
   const extId = `MOB-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const currency = getSettings().currency || 'USD';
   const r = db.prepare(`INSERT INTO gateway_transactions
     (tenant_id, subscriber_id, provider, external_id, idempotency_key, amount_cents, currency, status, signature_valid, raw_payload, verified_at, created_at, updated_at)
-    VALUES (?, ?, 'bank_transfer', ?, ?, ?, 'PKR', 'pending', 0, ?, NULL, ?, ?)`)
-    .run(req.tenantId, sub.id, extId, extId, amountCents, JSON.stringify({ source: 'mobile', reference, subscriber_id: sub.id }), now(), now());
+    VALUES (?, ?, 'bank_transfer', ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`)
+    .run(req.tenantId, sub.id, extId, extId, amountCents, currency, JSON.stringify({ source: 'mobile', reference, subscriber_id: sub.id }), now(), now());
   audit(null, 'mobile.payment_claim', 'gateway_transaction', Number(r.lastInsertRowid), { subscriber_id: sub.id, amount_cents: amountCents }, '');
   res.status(201).json({ ok: true, transaction_id: Number(r.lastInsertRowid), status: 'pending', message: 'Payment claim submitted for staff verification.' });
 }));
@@ -143,10 +147,10 @@ mobileRouter.post('/tickets', asyncHandler((req, res) => {
 
   const title = strVal(req.body.title, 'title', { max: 200, required: true });
   const description = strVal(req.body.description, 'description', { required: true });
-  const category = enumVal(req.body.category, ['network', 'billing', 'technical', 'general'], 'category', 'network');
+  const category = enumVal(req.body.category, ['network', 'billing', 'installation', 'hardware', 'other'], 'category', 'network');
   const priority = enumVal(req.body.priority, ['low', 'medium', 'high', 'urgent'], 'priority', 'medium');
 
-  const number = `TKT-${String(Date.now()).slice(-8)}`;
+  const number = nextNumber('tickets', 'number', 'TKT');
   const r = db.prepare(`INSERT INTO tickets
     (tenant_id, number, subscriber_id, title, description, category, priority, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`)

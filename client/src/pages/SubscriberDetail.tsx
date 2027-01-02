@@ -9,9 +9,12 @@ type Detail = {
   assets?: any[]; notifications?: any[]; quota?: any; ip_allocation?: any;
 };
 
-export default function SubscriberDetail({ id, navigate }: { id: number; navigate: (r: string) => void }) {
+export default function SubscriberDetail({ id, navigate, user }: { id: number; navigate: (r: string) => void; user?: { role?: string } }) {
   const toast = useToast();
+  const canManageCredentials = ['admin', 'super_admin', 'technician'].includes(user?.role || '');
   const [data, setData] = useState<Detail | null>(null);
+  const [creds, setCreds] = useState<{ pppoe_username: string; pppoe_password: string } | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [tab, setTab] = useState('invoices');
   const [payModal, setPayModal] = useState(false);
   const [invModal, setInvModal] = useState(false);
@@ -28,9 +31,20 @@ export default function SubscriberDetail({ id, navigate }: { id: number; navigat
   if (!data) return <div className="card empty">Loading subscriber…</div>;
   const s = data.subscriber;
 
+  const reveal = async () => {
+    if (showPassword) { setShowPassword(false); return; }
+    try {
+      const r = await api<{ pppoe_username: string; pppoe_password: string }>(`/subscribers/${s.id}/credentials`);
+      setCreds(r);
+      setShowPassword(true);
+    } catch (e: any) { toast(e.message, 'error'); }
+  };
+
   const regenerate = async () => {
     try {
       const r = await api<{ pppoe_password: string }>(`/subscribers/${s.id}/credentials`, { method: 'POST', body: {} });
+      setCreds({ pppoe_username: creds?.pppoe_username || s.pppoe_username, pppoe_password: r.pppoe_password });
+      setShowPassword(true);
       toast(`New PPPoE password: ${r.pppoe_password}`);
       load();
     } catch (e: any) { toast(e.message, 'error'); }
@@ -93,10 +107,15 @@ export default function SubscriberDetail({ id, navigate }: { id: number; navigat
             label={data.quota.throttled ? 'Throttled' : titleCase(data.quota.state)} /></>} />}
       </div></div>
       <div className="card"><div className="card-header"><div className="card-title">PPPoE Credentials</div></div><div className="card-body">
-        <KeyValue label="Username" value={<span className="mono">{s.pppoe_username}</span>} />
-        <KeyValue label="Password" value={<span className="mono">{s.pppoe_password}</span>} />
+        <KeyValue label="Username" value={<span className="mono">{(showPassword && creds?.pppoe_username) || s.pppoe_username}</span>} />
+        <KeyValue label="Password" value={<span className="mono">{showPassword && creds ? creds.pppoe_password : '••••••••'}</span>} />
         <KeyValue label="MAC Address" value={<span className="mono">{s.mac_address || '—'}</span>} />
-        <button className="btn btn-sm" style={{ marginTop: 8 }} onClick={regenerate}><KeyRound size={14} /> Regenerate Password</button>
+        {canManageCredentials ? <>
+          <button className="btn btn-sm" style={{ marginTop: 8, marginRight: 8 }} onClick={reveal}>
+            <KeyRound size={14} /> {showPassword ? 'Hide Password' : 'Reveal Password'}
+          </button>
+          <button className="btn btn-sm" style={{ marginTop: 8 }} onClick={regenerate}><KeyRound size={14} /> Regenerate Password</button>
+        </> : <p className="hint" style={{ marginTop: 8 }}>Credentials are hidden. Ask an administrator or technician to reveal or reset the password.</p>}
       </div></div>
       <div className="card"><div className="card-header"><div className="card-title">Billing & Contact</div></div><div className="card-body">
         <KeyValue label="Billing Day" value={`Day ${s.billing_day} of month`} />

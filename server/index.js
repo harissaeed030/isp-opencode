@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ROOT_DIR, isEmpty, db, now } from './db.js';
 import { HttpError } from './lib/http.js';
-import { authRequired } from './auth.js';
+import { authRequired, requireRoles } from './auth.js';
 import { securityHeaders, apiRateLimit } from './services/security.js';
 import { tenantMiddleware } from './services/tenancy.js';
 import { RadiusServer } from './services/radius.js';
@@ -46,6 +46,7 @@ import { warehouseRouter } from './routes/warehouse.js';
 import { warehouseStockRouter } from './routes/warehouse-stock.js';
 import { warehouseTransfersRouter } from './routes/warehouse-transfers.js';
 import { warehouseProcurementRouter } from './routes/warehouse-procurement.js';
+import { publicApiRouter } from './routes/public-api.js';
 import { startMonitorLoop, stopMonitorLoop } from './services/monitoring.js';
 import { logger, requestContext } from './lib/logger.js';
 import { migrationStatus } from './db.js';
@@ -104,12 +105,20 @@ export function createApp(radiusEvents = []) {
   app.use('/api/mobile', mobileRouter);
   // Public password reset (no session required)
   app.use('/api', passwordResetRouter);
+  // External API (v1) authenticates with tenant API keys (X-API-Key / Bearer isk_...)
+  // and must be mounted before the staff-session middleware below.
+  app.use('/api/v1', publicApiRouter);
 
   // Everything below requires a valid staff session and tenant context
   app.use('/api', authRequired);
   app.use('/api', tenantMiddleware);
   app.use('/api', securityRouter);
-  app.get('/api/network/radius/events', (_req, res) => res.json({ data: radiusEvents.slice(-60).reverse() }));
+  app.get('/api/network/radius/events', requireRoles('admin', 'super_admin', 'technician'), (req, res) => {
+    const globalView = req.user.role === 'super_admin' && req.headers['x-tenant-id'] === undefined;
+    if (globalView) return res.json({ data: radiusEvents.slice(-60).reverse() });
+    const nasIds = new Set(db.prepare('SELECT id FROM nas_devices WHERE tenant_id = ?').all(req.tenantId).map((r) => r.id));
+    res.json({ data: radiusEvents.filter((e) => nasIds.has(e.nas_id)).slice(-60).reverse() });
+  });
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/subscribers', subscribersRouter);
   app.use('/api/plans', plansRouter);

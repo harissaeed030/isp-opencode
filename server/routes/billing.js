@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db, now, audit, getSettings } from '../db.js';
+import { db, now, audit } from '../db.js';
 import { authRequired, requireRoles } from '../auth.js';
 import {
   asyncHandler, buildWhere, fail, paginate, intVal, strVal, moneyVal, enumVal, csvResponse, dateOnly,
@@ -8,7 +8,7 @@ import {
   createInvoiceForSubscriber, runBillingCycle, recordPayment, recomputeInvoice,
   recomputeSubscriberBalance, decorateInvoice,
 } from '../services/billing.js';
-import { tenantWhere } from '../services/tenancy.js';
+import { tenantWhere, publicOrgInfo } from '../services/tenancy.js';
 
 export const billingRouter = Router();
 billingRouter.use(authRequired);
@@ -27,7 +27,7 @@ function fullInvoice(id, tenantId) {
     ...decorateInvoice(inv),
     items: db.prepare(`SELECT * FROM invoice_items WHERE invoice_id = ? AND ${tenantWhere(tenantId)} ORDER BY id`).all(id, tenantId),
     payments: db.prepare(`SELECT * FROM payments WHERE invoice_id = ? AND ${tenantWhere(tenantId)} ORDER BY id`).all(id, tenantId),
-    org: getSettings(),
+    org: publicOrgInfo(tenantId),
   };
 }
 

@@ -158,8 +158,16 @@ export function verifyPortalToken(token) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (data.scope !== 'portal' || (data.exp && data.exp < Math.floor(Date.now() / 1000))) return null;
-    const sub = db.prepare('SELECT id, account_no, full_name, status, tenant_id FROM subscribers WHERE id = ?').get(data.sub);
-    return sub || null;
+    const sub = db.prepare(`SELECT s.id, s.account_no, s.full_name, s.status, s.tenant_id,
+        t.status AS tenant_status, t.subscription_expires_at
+      FROM subscribers s LEFT JOIN tenants t ON t.id = s.tenant_id WHERE s.id = ?`).get(data.sub);
+    if (!sub) return null;
+    if (['suspended', 'terminated'].includes(String(sub.status || '').toLowerCase())) return null;
+    if (sub.tenant_status && sub.tenant_status !== 'active') return null;
+    if (sub.subscription_expires_at && Date.parse(sub.subscription_expires_at) < Date.now()) return null;
+    delete sub.tenant_status;
+    delete sub.subscription_expires_at;
+    return sub;
   } catch {
     return null;
   }

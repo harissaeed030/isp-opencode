@@ -25,6 +25,11 @@ export default function Warehouses() {
     } catch (e: any) { toast(e.message, 'error'); }
   }, [search, toast]);
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
+  useEffect(() => {
+    api<{ data: any[] }>('/users')
+      .then((u) => setUsers(u.data || []))
+      .catch(() => setUsers([]));
+  }, []);
 
   const openCreate = () => { setEditing('new'); setForm(blank); };
   const openEdit = (w: Wh) => {
@@ -129,7 +134,14 @@ export default function Warehouses() {
         <Field label="Type"><select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
           {['main', 'branch', 'regional', 'transit', 'returns', 'virtual'].map((t) => <option key={t} value={t}>{t}</option>)}
         </select></Field>
-        <Field label="Manager User ID"><input type="number" min={1} value={form.manager_id} onChange={(e) => setForm({ ...form, manager_id: e.target.value })} placeholder="Optional" /></Field>
+        <Field label="Manager">{users.length ? (
+          <select value={form.manager_id} onChange={(e) => setForm({ ...form, manager_id: e.target.value })}>
+            <option value="">No manager</option>
+            {users.map((u) => <option key={u.id} value={u.id}>{u.full_name || u.username} ({u.role})</option>)}
+          </select>
+        ) : (
+          <input type="number" min={1} value={form.manager_id} onChange={(e) => setForm({ ...form, manager_id: e.target.value })} placeholder="Optional user ID (admin only list)" />
+        )}</Field>
         <Field label="City"><input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></Field>
         <Field label="Phone"><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field>
       </div>

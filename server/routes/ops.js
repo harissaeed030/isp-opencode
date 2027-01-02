@@ -1,11 +1,27 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { db, now, audit } from '../db.js';
+import { db, now, audit, nextNumber } from '../db.js';
 import { authRequired, adminOnly, requireRoles } from '../auth.js';
 import { asyncHandler, fail, strVal, intVal, enumVal, boolVal, requireFields } from '../lib/http.js';
+import { startOfUtcMonth, startOfUtcDay } from '../services/api-platform.js';
 
 export const opsRouter = Router();
 opsRouter.use(authRequired);
+
+
+function shapingTarget(targetType, targetId, tenantId) {
+  if (targetId === null || targetId === undefined || targetId === '') return null;
+  const table = targetType === 'subscriber' ? 'subscribers' : targetType === 'plan' ? 'plans' : targetType === 'zone' ? 'ip_pools' : null;
+  if (!table) return null;
+  return tenantRef(table, targetId, tenantId, 'Shaping target');
+}
+
+function tenantRef(table, id, tenantId, label) {
+  if (id === null || id === undefined || id === '') return null;
+  const num = intVal(id, 'id', { min: 1 });
+  if (!db.prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`).get(num, tenantId)) fail(404, `${label} not found`);
+  return num;
+}
 
 // --- API rate plans / keys (for external integrations) ---
 opsRouter.get('/rate-plans', requireRoles('admin','super_admin','support','billing'), asyncHandler((req, res) => {
@@ -39,23 +55,126 @@ opsRouter.delete('/rate-plans/:id', adminOnly, asyncHandler((req, res) => {
 }));
 
 opsRouter.get('/api-keys', requireRoles('admin','super_admin','support','billing'), asyncHandler((req, res) => {
-  res.json({ data: db.prepare(`SELECT k.id,k.tenant_id,k.rate_plan_id,k.name,k.key_prefix,k.active,k.last_used_at,k.created_at,p.name as plan_name
-    FROM api_keys k LEFT JOIN api_rate_plans p ON p.id=k.rate_plan_id WHERE k.tenant_id=? ORDER BY k.id DESC`).all(req.tenantId) });
+  const monthStart = startOfUtcMonth();
+  const dayStart = startOfUtcDay();
+  res.json({ data: db.prepare(`SELECT k.id,k.tenant_id,k.rate_plan_id,k.name,k.key_prefix,k.active,k.last_used_at,k.created_at,
+      p.name as plan_name, p.rate_limit_per_min, p.monthly_quota,
+      (SELECT COUNT(*) FROM api_request_log l WHERE l.api_key_id=k.id AND l.created_at>=?) AS requests_this_month,
+      (SELECT COUNT(*) FROM api_request_log l WHERE l.api_key_id=k.id AND l.created_at>=?) AS requests_today
+    FROM api_keys k LEFT JOIN api_rate_plans p ON p.id=k.rate_plan_id WHERE k.tenant_id=? ORDER BY k.id DESC`)
+    .all(monthStart, dayStart, req.tenantId) });
 }));
 opsRouter.post('/api-keys', adminOnly, asyncHandler((req, res) => {
   requireFields(req.body, ['name']);
+  let planId = null;
+  if (req.body.rate_plan_id) {
+    planId = intVal(req.body.rate_plan_id, 'rate_plan_id', { min: 1 });
+    const plan = db.prepare('SELECT id FROM api_rate_plans WHERE id = ? AND tenant_id = ?').get(planId, req.tenantId);
+    if (!plan) fail(404, 'Rate plan not found');
+  }
   const raw = 'isk_' + crypto.randomBytes(24).toString('hex');
   const hash = crypto.createHash('sha256').update(raw).digest('hex');
   const r = db.prepare(`INSERT INTO api_keys (tenant_id,rate_plan_id,name,key_hash,key_prefix,active,created_at) VALUES (?,?,?,?,?,?,?)`)
-    .run(req.tenantId, req.body.rate_plan_id ? intVal(req.body.rate_plan_id,'rate_plan_id',{min:1}) : null,
+    .run(req.tenantId, planId,
       strVal(req.body.name,'name',{max:120,required:true}), hash, raw.slice(0,10), 1, now());
-  audit(req.user.id,'api_key.create','api_key',Number(r.lastInsertRowid),{name:req.body.name}, req.ip);
+  audit(req.user.id,'api_key.create','api_key',Number(r.lastInsertRowid),{name:req.body.name, rate_plan_id: planId}, req.ip, req.tenantId);
   res.status(201).json({ data: { id: Number(r.lastInsertRowid), key: raw, key_prefix: raw.slice(0,10) }, warning: 'Store this key now; it will not be shown again.' });
 }));
 opsRouter.delete('/api-keys/:id', adminOnly, asyncHandler((req, res) => {
   const id = intVal(req.params.id,'id',{min:1,required:true});
+  const key = db.prepare('SELECT id, name, key_prefix FROM api_keys WHERE id = ? AND tenant_id = ?').get(id, req.tenantId);
+  if (!key) fail(404, 'API key not found');
   db.prepare('DELETE FROM api_keys WHERE id=? AND tenant_id=?').run(id, req.tenantId);
+  audit(req.user.id,'api_key.delete','api_key',id,{name:key.name, key_prefix:key.key_prefix}, req.ip, req.tenantId);
   res.json({ ok: true });
+}));
+
+const analyticsRoles = requireRoles('admin','super_admin','support','billing');
+
+function apiKeysUsageRows(tenantId, monthStart) {
+  return db.prepare(`SELECT k.id, k.name, k.key_prefix, k.active, k.last_used_at,
+      p.name AS plan_name, p.rate_limit_per_min, p.monthly_quota,
+      (SELECT COUNT(*) FROM api_request_log l WHERE l.api_key_id = k.id AND l.created_at >= ?) AS month_requests,
+      (SELECT COUNT(*) FROM api_request_log l WHERE l.api_key_id = k.id AND l.created_at >= ?) AS today_requests
+    FROM api_keys k LEFT JOIN api_rate_plans p ON p.id = k.rate_plan_id
+    WHERE k.tenant_id = ? ORDER BY month_requests DESC, k.id DESC`)
+    .all(monthStart, startOfUtcDay(), tenantId);
+}
+
+opsRouter.get('/api-analytics', analyticsRoles, asyncHandler((req, res) => {
+  const days = Math.min(90, Math.max(1, intVal(req.query.days, 'days', { min: 1, max: 90, def: 14 })));
+  const monthStart = startOfUtcMonth();
+  const dayStart = startOfUtcDay();
+  const fromDate = new Date();
+  fromDate.setUTCHours(0, 0, 0, 0);
+  fromDate.setUTCDate(fromDate.getUTCDate() - (days - 1));
+  const from = fromDate.toISOString();
+  const summary = db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_requests,
+      COUNT(*) AS period_requests,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS month_requests,
+      COALESCE(SUM(CASE WHEN created_at >= ? AND status_code >= 400 THEN 1 ELSE 0 END), 0) AS month_client_errors,
+      COALESCE(SUM(CASE WHEN created_at >= ? AND status_code >= 500 THEN 1 ELSE 0 END), 0) AS month_server_errors,
+      COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0) AS period_errors,
+      CAST(COALESCE(AVG(latency_ms), 0) AS INTEGER) AS avg_latency_ms
+    FROM api_request_log WHERE tenant_id = ? AND created_at >= ?`)
+    .get(dayStart, monthStart, monthStart, monthStart, req.tenantId, from);
+  const daily = db.prepare(`SELECT substr(created_at, 1, 10) AS day,
+      COUNT(*) AS requests,
+      SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors,
+      CAST(AVG(latency_ms) AS INTEGER) AS avg_latency_ms
+    FROM api_request_log WHERE tenant_id = ? AND created_at >= ?
+    GROUP BY substr(created_at, 1, 10) ORDER BY day DESC`).all(req.tenantId, from);
+  const topPaths = db.prepare(`SELECT method, path, COUNT(*) AS requests,
+      SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors,
+      CAST(AVG(latency_ms) AS INTEGER) AS avg_latency_ms
+    FROM api_request_log WHERE tenant_id = ? AND created_at >= ?
+    GROUP BY method, path ORDER BY requests DESC LIMIT 10`).all(req.tenantId, from);
+  res.json({
+    generated_at: now(),
+    period_days: days,
+    summary,
+    daily,
+    top_paths: topPaths,
+    keys: apiKeysUsageRows(req.tenantId, monthStart),
+  });
+}));
+
+opsRouter.get('/api-keys/:id/usage', analyticsRoles, asyncHandler((req, res) => {
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const days = Math.min(90, Math.max(1, intVal(req.query.days, 'days', { min: 1, max: 90, def: 30 })));
+  const key = db.prepare(`SELECT k.id, k.name, k.key_prefix, k.active, k.last_used_at, k.created_at,
+      k.rate_plan_id, p.name AS plan_name, p.rate_limit_per_min, p.burst_limit, p.monthly_quota, p.active AS plan_active
+    FROM api_keys k LEFT JOIN api_rate_plans p ON p.id = k.rate_plan_id
+    WHERE k.id = ? AND k.tenant_id = ?`).get(id, req.tenantId);
+  if (!key) fail(404, 'API key not found');
+  const monthStart = startOfUtcMonth();
+  const fromDate = new Date();
+  fromDate.setUTCHours(0, 0, 0, 0);
+  fromDate.setUTCDate(fromDate.getUTCDate() - (days - 1));
+  const from = fromDate.toISOString();
+  const summary = db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_requests,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS month_requests,
+      COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0) AS period_errors,
+      CAST(COALESCE(AVG(latency_ms), 0) AS INTEGER) AS avg_latency_ms
+    FROM api_request_log WHERE api_key_id = ? AND created_at >= ?`)
+    .get(startOfUtcDay(), monthStart, id, from);
+  const daily = db.prepare(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS requests,
+      SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors,
+      CAST(AVG(latency_ms) AS INTEGER) AS avg_latency_ms
+    FROM api_request_log WHERE api_key_id = ? AND created_at >= ?
+    GROUP BY substr(created_at, 1, 10) ORDER BY day DESC`).all(id, from);
+  const recent = db.prepare(`SELECT method, path, status_code, latency_ms, ip_address, created_at
+    FROM api_request_log WHERE api_key_id = ? ORDER BY id DESC LIMIT 50`).all(id);
+  res.json({
+    generated_at: now(),
+    key,
+    period_days: days,
+    summary: { ...summary, monthly_quota: key.monthly_quota || null },
+    daily,
+    recent,
+  });
 }));
 
 // --- DNS records ---
@@ -91,7 +210,7 @@ opsRouter.get('/dhcp', requireRoles('admin','super_admin','technician','support'
 opsRouter.post('/dhcp', requireRoles('admin','super_admin','technician'), asyncHandler((req, res) => {
   requireFields(req.body,['ip_address']);
   const r=db.prepare(`INSERT INTO dhcp_leases (tenant_id,pool_id,mac_address,ip_address,hostname,status,lease_start,lease_end,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run(req.tenantId, req.body.pool_id?intVal(req.body.pool_id,'pool_id',{min:1}):null,
+    .run(req.tenantId, tenantRef('ip_pools', req.body.pool_id, req.tenantId, 'IP pool'),
       strVal(req.body.mac_address,'mac_address',{max:40,def:''}), strVal(req.body.ip_address,'ip_address',{max:64,required:true}),
       strVal(req.body.hostname,'hostname',{max:120,def:''}), enumVal(req.body.status,['active','expired','reserved'],'status','active'),
       strVal(req.body.lease_start,'lease_start',{max:40})||now(), strVal(req.body.lease_end,'lease_end',{max:40})||null, now());
@@ -111,7 +230,7 @@ opsRouter.post('/shaping', requireRoles('admin','super_admin','technician'), asy
   const r=db.prepare(`INSERT INTO shaping_rules (tenant_id,name,target_type,target_id,download_kbps,upload_kbps,burst_kbps,priority,active,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?)`).run(req.tenantId, strVal(req.body.name,'name',{max:120,required:true}),
     enumVal(req.body.target_type,['plan','subscriber','zone','global'],'target_type','plan'),
-    req.body.target_id?intVal(req.body.target_id,'target_id',{min:1}):null,
+    shapingTarget(req.body.target_type, req.body.target_id, req.tenantId),
     intVal(req.body.download_kbps,'download_kbps',{min:0,def:0}), intVal(req.body.upload_kbps,'upload_kbps',{min:0,def:0}),
     intVal(req.body.burst_kbps,'burst_kbps',{min:0,def:0}), intVal(req.body.priority,'priority',{min:1,max:10,def:5}),
     boolVal(req.body.active,1), now());
@@ -121,7 +240,7 @@ opsRouter.put('/shaping/:id', requireRoles('admin','super_admin','technician'), 
   const id=intVal(req.params.id,'id',{min:1,required:true}); const row=db.prepare('SELECT * FROM shaping_rules WHERE id=? AND tenant_id=?').get(id,req.tenantId); if(!row) fail(404,'Rule not found');
   db.prepare(`UPDATE shaping_rules SET name=?,target_type=?,target_id=?,download_kbps=?,upload_kbps=?,burst_kbps=?,priority=?,active=? WHERE id=?`)
     .run(strVal(req.body.name,'name',{max:120,def:row.name}), enumVal(req.body.target_type,['plan','subscriber','zone','global'],'target_type',row.target_type),
-      req.body.target_id===null?null:(req.body.target_id?intVal(req.body.target_id,'target_id',{min:1}):row.target_id),
+      req.body.target_id === null ? null : (req.body.target_id !== undefined ? shapingTarget(enumVal(req.body.target_type,['plan','subscriber','zone','global'],'target_type',row.target_type), req.body.target_id, req.tenantId) : row.target_id),
       intVal(req.body.download_kbps,'download_kbps',{min:0,def:row.download_kbps}), intVal(req.body.upload_kbps,'upload_kbps',{min:0,def:row.upload_kbps}),
       intVal(req.body.burst_kbps,'burst_kbps',{min:0,def:row.burst_kbps}), intVal(req.body.priority,'priority',{min:1,max:10,def:row.priority}),
       boolVal(req.body.active,row.active), id);
@@ -138,7 +257,7 @@ opsRouter.get('/tr069', requireRoles('admin','super_admin','technician','support
 opsRouter.post('/tr069', requireRoles('admin','super_admin','technician'), asyncHandler((req, res) => {
   requireFields(req.body,['serial_number']);
   const r=db.prepare(`INSERT INTO tr069_devices (tenant_id,subscriber_id,serial_number,oui,product_class,manufacturer,connection_request_url,status,config_profile,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(req.tenantId, req.body.subscriber_id?intVal(req.body.subscriber_id,'subscriber_id',{min:1}):null,
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(req.tenantId, tenantRef('subscribers', req.body.subscriber_id, req.tenantId, 'Subscriber'),
     strVal(req.body.serial_number,'serial_number',{max:120,required:true}), strVal(req.body.oui,'oui',{max:20,def:''}),
     strVal(req.body.product_class,'product_class',{max:80,def:''}), strVal(req.body.manufacturer,'manufacturer',{max:80,def:''}),
     strVal(req.body.connection_request_url,'connection_request_url',{max:255,def:''}), 'pending',
@@ -177,7 +296,7 @@ opsRouter.post('/email-ticket-rules/ingest', adminOnly, asyncHandler((req, res) 
   const body = strVal(req.body.body,'body',{max:5000,required:true});
   const rules = db.prepare('SELECT * FROM email_ticket_rules WHERE tenant_id=? AND active=1').all(req.tenantId);
   const rule = rules.find((r) => !r.match_subject || subject.toLowerCase().includes(String(r.match_subject).toLowerCase())) || null;
-  const number = `TKT-${Date.now().toString().slice(-8)}`;
+  const number = nextNumber('tickets', 'number', 'TKT');
   const r = db.prepare(`INSERT INTO tickets (tenant_id,number,subscriber_id,title,description,category,priority,status,created_at,updated_at)
     VALUES (?,?,NULL,?,?,?,?, 'open',?,?)`).run(req.tenantId, number, subject.slice(0,180), `From: ${from}\n\n${body}`,
     rule?.default_category || 'support', rule?.default_priority || 'medium', now(), now());

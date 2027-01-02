@@ -28,7 +28,7 @@ function httpProbe(host, port, timeoutMs, secure = false) {
     const start = performance.now();
     const url = `${secure ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${port}/`;
     const client = secure ? https : http;
-    const req = client.get(url, { timeout: timeoutMs, rejectUnauthorized: false }, (res) => {
+    const req = client.get(url, { timeout: timeoutMs, rejectUnauthorized: process.env.MONITOR_TLS_INSECURE !== '1' }, (res) => {
       res.resume();
       const ok = res.statusCode >= 200 && res.statusCode < 500;
       resolve({ ok, latency_ms: Number((performance.now() - start).toFixed(2)), error: ok ? '' : `HTTP ${res.statusCode}` });
@@ -56,7 +56,19 @@ function icmpProbe(host, timeoutMs) {
   });
 }
 
+export function validateProbeHost(host) {
+  const value = String(host || '').trim();
+  if (!value || value.length > 253 || value.startsWith('-')) fail(400, 'Invalid probe host');
+  if (net.isIP(value)) return value;
+  if (!/^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(value)) {
+    fail(400, 'Invalid probe host');
+  }
+  return value;
+}
+
 export async function probeTarget(target) {
+  const probeHost = validateProbeHost(target.host);
+  target = { ...target, host: probeHost };
   const attempts = 3;
   const timeoutMs = Math.min(10000, Number(target.timeout_ms) || 1500);
   const results = [];
