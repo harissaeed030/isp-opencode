@@ -11,6 +11,11 @@ export default function EnterpriseBilling() {
   const [subs, setSubs] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [gateways, setGateways] = useState<any[]>([]);
+  const [transactions, setTransactions] = useState<any[]>([]);
+  const [mandates, setMandates] = useState<any[]>([]);
+  const [reconciliations, setReconciliations] = useState<any[]>([]);
+  const [lastCheckout, setLastCheckout] = useState<any>(null);
+  const [mandateForm, setMandateForm] = useState({ subscriber_id: '', provider: 'jazzcash', mandate_ref: '' });
   const [expense, setExpense] = useState({ category: 'operations', description: '', amount: '', reference: '' });
   const [checkout, setCheckout] = useState({ provider: 'jazzcash', subscriber_id: '', amount: '' });
   const [bank, setBank] = useState({ subscriber_id: '', amount: '', reference: '' });
@@ -23,6 +28,7 @@ export default function EnterpriseBilling() {
         api<any>('/gateways'),
       ]);
       setOv(f); setSubs(s.data); setInvoices(i.data || []); setGateways((g?.providers || []));
+      setTransactions(g?.transactions || []); setMandates(g?.mandates || []); setReconciliations(g?.reconciliations || []);
     } catch (e: any) { toast(e.message, 'error'); }
   }, [toast]);
   useEffect(() => { load(); }, [load]);
@@ -120,8 +126,14 @@ export default function EnterpriseBilling() {
                   provider: checkout.provider, subscriber_id: Number(checkout.subscriber_id),
                   amount: Number(checkout.amount),
                 } }), 'Checkout created');
-                if (r?.form) window.alert(`Checkout ${r.transaction.external_id}\nAction: ${r.form.action || 'Bank instructions'}\nFields: ${JSON.stringify(r.form.fields || r.form.instructions, null, 2)}`);
+                if (r?.form) setLastCheckout(r);
               }}>Create Checkout</button>
+            {lastCheckout && <div className="card" style={{ marginTop: 12, padding: 12, background: 'var(--surface-2)' }}>
+              <div className="row" style={{ gap: 8 }}><strong className="mono">{lastCheckout.transaction.external_id}</strong>
+                <span className="spacer" /><button className="btn btn-sm btn-ghost" onClick={() => setLastCheckout(null)}>Dismiss</button></div>
+              <div className="cell-sub" style={{ marginTop: 6 }}>Action: {lastCheckout.form.action || 'Bank instructions (see below)'}</div>
+              <pre className="mono" style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '8px 0 0' }}>{JSON.stringify(lastCheckout.form.fields || lastCheckout.form.instructions, null, 2)}</pre>
+            </div>}
           </div>
         </div>
         <div className="card"><div className="card-header"><div className="card-title"><Landmark size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Verify Bank Transfer</div>
@@ -141,19 +153,31 @@ export default function EnterpriseBilling() {
           </div>
         </div>
       </div>
-      <div className="card"><div className="card-header"><div className="card-title">Gateway Transactions</div>
-        <div className="spacer" /><span className="cell-sub">{providers.length} providers configured</span></div>
+      <div className="card" style={{ marginBottom: 18 }}><div className="card-header"><div className="card-title">Gateway Transactions</div>
+        <div className="spacer" /><span className="cell-sub">{providers.length} providers · {transactions.length} transactions</span></div>
         <div className="table-wrap"><table>
-          <thead><tr><th>External ID</th><th>Provider</th><th>Customer</th><th>Amount</th><th>Signature</th><th>Status</th><th>When</th></tr></thead>
-          <tbody>{(ov?.gateways?.transactions || []).map((g: any) => <tr key={g.id}>
+          <thead><tr><th>External ID</th><th>Provider</th><th>Customer</th><th>Amount</th><th>Signature</th><th>Status</th><th>When</th><th></th></tr></thead>
+          <tbody>{transactions.map((g: any) => <tr key={g.id}>
             <td className="mono cell-strong">{g.external_id}</td><td style={{ textTransform: 'uppercase' }}>{g.provider}</td>
             <td className="cell-sub">{g.account_no ? `${g.account_no} · ${g.full_name}` : '—'}</td>
             <td className="tabular">{money(g.amount_cents, g.currency === 'PKR' ? 'Rs ' : '')}</td>
             <td>{g.signature_valid ? <Badge value="active" label="Valid" /> : <Badge value="neutral" label="Manual" />}</td>
             <td><Badge value={g.status === 'verified' ? 'active' : g.status === 'failed' ? 'suspended' : 'pending'} /></td>
             <td className="cell-sub">{dateTime(g.created_at)}</td>
+            <td className="text-right">{g.status === 'pending' && <button className="btn btn-sm btn-ghost" onClick={() => run(() => api(`/gateways/verify/${g.id}`, { method: 'POST' }), 'Transaction verified and settled')}>Verify</button>}</td>
           </tr>)}
-          {!(ov?.gateways?.transactions || []).length && <tr><td colSpan={7}><Empty text="No gateway transactions yet" /></td></tr>}</tbody>
+          {!transactions.length && <tr><td colSpan={8}><Empty text="No gateway transactions yet" /></td></tr>}</tbody>
+        </table></div>
+      </div>
+      <div className="card"><div className="card-header"><div className="card-title">Reconciliation Entries</div>
+        <div className="spacer" /><span className="cell-sub">{reconciliations.length} entries</span></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>When</th><th>Transaction</th><th>Payment Ref</th><th>Status</th><th>Note</th></tr></thead>
+          <tbody>{reconciliations.map((r: any) => <tr key={r.id}>
+            <td className="cell-sub">{dateTime(r.created_at)}</td><td className="mono">#{r.gateway_transaction_id}</td>
+            <td className="mono">{r.payment_reference || '—'}</td><td><Badge value={r.status} /></td><td className="cell-sub">{r.note || '—'}</td>
+          </tr>)}
+          {!reconciliations.length && <tr><td colSpan={5}><Empty text="No reconciliation entries yet" /></td></tr>}</tbody>
         </table></div>
       </div>
     </>}
@@ -199,20 +223,39 @@ export default function EnterpriseBilling() {
       </div>
     </>}
 
-    {tab === 'mandates' && <div className="card"><div className="card-header"><div className="card-title">Recurring Payment Mandates</div>
-      <div className="spacer" /><button className="btn btn-sm" onClick={() => {
-        const sub = window.prompt('Subscriber ID?'); const ref = window.prompt('Mandate reference?');
-        if (sub && ref) run(() => api('/gateways/mandates', { method: 'POST', body: { subscriber_id: Number(sub), provider: 'jazzcash', mandate_ref: ref } }), 'Mandate created');
-      }}><Plus size={14} /> Add Mandate</button></div>
-      <div className="table-wrap"><table>
-        <thead><tr><th>Subscriber</th><th>Provider</th><th>Mandate Reference</th><th>Status</th><th></th></tr></thead>
-        <tbody>{(ov?.gateways?.mandates || []).map((m: any) => <tr key={m.id}>
-          <td className="cell-strong">{m.account_no} · {m.full_name}</td><td style={{ textTransform: 'uppercase' }}>{m.provider}</td>
-          <td className="mono">{m.mandate_ref}</td><td><Badge value={m.status === 'active' ? 'active' : 'expired'} /></td>
-          <td>{m.status === 'active' && <button className="btn btn-sm btn-ghost" onClick={() => run(() => api(`/gateways/mandates/${m.id}`, { method: 'DELETE' }), 'Mandate revoked')}>Revoke</button>}</td>
-        </tr>)}
-        {!(ov?.gateways?.mandates || []).length && <tr><td colSpan={5}><Empty text="No recurring mandates" /></td></tr>}</tbody>
-      </table></div>
-    </div>}
+    {tab === 'mandates' && <>
+      <div className="card" style={{ marginBottom: 18 }}><div className="card-header"><div className="card-title"><Plus size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Add Recurring Mandate</div></div>
+        <div className="card-body">
+          <div className="form-grid-3" style={{ alignItems: 'end' }}>
+            <Field label="Subscriber"><select value={mandateForm.subscriber_id} onChange={(e) => setMandateForm({ ...mandateForm, subscriber_id: e.target.value })}>
+              <option value="">Select…</option>{subs.map((s) => <option key={s.id} value={s.id}>{s.account_no} · {s.full_name}</option>)}
+            </select></Field>
+            <Field label="Provider"><select value={mandateForm.provider} onChange={(e) => setMandateForm({ ...mandateForm, provider: e.target.value })}>
+              {['jazzcash', 'easypaisa', 'bank_transfer'].map((p) => <option key={p} value={p}>{p.toUpperCase()}</option>)}
+            </select></Field>
+            <Field label="Mandate Reference *"><input value={mandateForm.mandate_ref} onChange={(e) => setMandateForm({ ...mandateForm, mandate_ref: e.target.value })} placeholder="MAND-2026-..." /></Field>
+          </div>
+          <button className="btn btn-primary" disabled={!mandateForm.subscriber_id || !mandateForm.mandate_ref.trim()}
+            onClick={async () => {
+              const r = await run(() => api('/gateways/mandates', { method: 'POST', body: {
+                subscriber_id: Number(mandateForm.subscriber_id), provider: mandateForm.provider, mandate_ref: mandateForm.mandate_ref.trim(),
+              } }), 'Mandate created');
+              if (r) setMandateForm({ subscriber_id: '', provider: 'jazzcash', mandate_ref: '' });
+            }}><Plus size={14} /> Add Mandate</button>
+        </div>
+      </div>
+      <div className="card"><div className="card-header"><div className="card-title">Recurring Payment Mandates</div>
+        <div className="spacer" /><span className="cell-sub">{mandates.length} mandates</span></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Subscriber</th><th>Provider</th><th>Mandate Reference</th><th>Status</th><th></th></tr></thead>
+          <tbody>{mandates.map((m: any) => <tr key={m.id}>
+            <td className="cell-strong">{m.account_no} · {m.full_name}</td><td style={{ textTransform: 'uppercase' }}>{m.provider}</td>
+            <td className="mono">{m.mandate_ref}</td><td><Badge value={m.status === 'active' ? 'active' : 'expired'} /></td>
+            <td>{m.status === 'active' && <button className="btn btn-sm btn-ghost" onClick={() => run(() => api(`/gateways/mandates/${m.id}`, { method: 'DELETE' }), 'Mandate revoked')}>Revoke</button>}</td>
+          </tr>)}
+          {!mandates.length && <tr><td colSpan={5}><Empty text="No recurring mandates" /></td></tr>}</tbody>
+        </table></div>
+      </div>
+    </>}
   </>;
 }

@@ -21,6 +21,12 @@ const SORT_COLS = {
   joined_at: 's.joined_at', balance_cents: 's.balance_cents', plan: 'p.name',
 };
 
+function redactSubscriber(row) {
+  if (!row) return row;
+  const { pppoe_password, ...rest } = row;
+  return { ...rest, pppoe_password_set: Boolean(pppoe_password) };
+}
+
 function getSubscriber(id, tenantId = 1) {
   return db.prepare(`SELECT s.*, p.name AS plan_name, p.code AS plan_code, p.download_mbps, p.upload_mbps,
                      p.vlan_id, p.price_cents AS plan_price_cents, n.name AS nas_name, n.short_name AS nas_short_name
@@ -48,7 +54,7 @@ subscribersRouter.get('/', asyncHandler((req, res) => {
   const rows = db.prepare(`SELECT s.*, p.name AS plan_name, p.code AS plan_code, p.price_cents AS plan_price_cents,
       p.download_mbps, p.upload_mbps, n.short_name AS nas_short_name
       FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id LEFT JOIN nas_devices n ON n.id = s.nas_id
-      ${where} ORDER BY ${sort} ${dir} LIMIT ? OFFSET ?`).all(...params, limit, offset);
+      ${where} ORDER BY ${sort} ${dir} LIMIT ? OFFSET ?`).all(...params, limit, offset).map(redactSubscriber);
   res.json({ data: rows, total, page, limit, pages: Math.ceil(total / limit) });
 }));
 
@@ -76,10 +82,10 @@ subscribersRouter.get('/:id', asyncHandler((req, res) => {
     JOIN inventory_items i ON i.id = a.item_id WHERE a.subscriber_id = ? ORDER BY a.id DESC`).all(id);
   const notifications = db.prepare('SELECT * FROM notifications WHERE subscriber_id = ? ORDER BY id DESC LIMIT 20').all(id);
   const period = currentPeriod();
-  const quota = getQuotaRows({ period, search: sub.account_no }).rows.find((r) => r.id === id) || null;
+  const quota = getQuotaRows({ period, search: sub.account_no, tenantId: req.tenantId }).rows.find((r) => r.id === id) || null;
   const ipAllocation = db.prepare(`SELECT a.*, p.name AS pool_name FROM ip_allocations a
     JOIN ip_pools p ON p.id = a.pool_id WHERE a.subscriber_id = ? AND a.status = 'allocated' LIMIT 1`).get(id) || null;
-  res.json({ subscriber: { ...sub, framed_ip: getSubscriberIp(id) }, invoices, payments,
+  res.json({ subscriber: { ...redactSubscriber(sub), framed_ip: getSubscriberIp(id) }, invoices, payments,
     sessions, tickets, assets, notifications, quota, ip_allocation: ipAllocation });
 }));
 
@@ -113,8 +119,8 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
   const v = parseSubscriberBody(req.body);
   const accountNo = strVal(req.body.account_no, 'account_no', { max: 40 })
     || `NS-${String(Date.now()).slice(-6)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
-  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ?').get(v.plan_id)) fail(400, 'Plan not found');
-  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ?').get(v.nas_id)) fail(400, 'NAS device not found');
+  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ? AND tenant_id = ?').get(v.plan_id, req.tenantId)) fail(400, 'Plan not found');
+  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ? AND tenant_id = ?').get(v.nas_id, req.tenantId)) fail(400, 'NAS device not found');
   if (db.prepare('SELECT id FROM subscribers WHERE account_no = ?').get(accountNo)) fail(409, 'Account number already exists');
   if (db.prepare('SELECT id FROM subscribers WHERE pppoe_username = ?').get(v.pppoe_username)) fail(409, 'PPPoE username already exists');
   const ts = now();
@@ -133,7 +139,7 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
     body: `Hello ${v.full_name}, your account ${accountNo} is ready. PPPoE username: ${v.pppoe_username}. You can view invoices, usage and support tickets in the customer portal.`,
   });
   audit(req.user.id, 'subscriber.create', 'subscriber', id, { account_no: accountNo }, req.ip);
-  res.status(201).json({ subscriber: getSubscriber(id, req.tenantId) });
+  res.status(201).json({ subscriber: redactSubscriber(getSubscriber(id, req.tenantId)) });
 }));
 
 subscribersRouter.put('/:id', asyncHandler((req, res) => {
@@ -141,8 +147,8 @@ subscribersRouter.put('/:id', asyncHandler((req, res) => {
   const existing = db.prepare(`SELECT * FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!existing) fail(404, 'Subscriber not found');
   const v = parseSubscriberBody(req.body, existing);
-  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ?').get(v.plan_id)) fail(400, 'Plan not found');
-  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ?').get(v.nas_id)) fail(400, 'NAS device not found');
+  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ? AND tenant_id = ?').get(v.plan_id, req.tenantId)) fail(400, 'Plan not found');
+  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ? AND tenant_id = ?').get(v.nas_id, req.tenantId)) fail(400, 'NAS device not found');
   const dup = db.prepare('SELECT id FROM subscribers WHERE pppoe_username = ? AND id != ?').get(v.pppoe_username, id);
   if (dup) fail(409, 'PPPoE username already exists');
   db.prepare(`UPDATE subscribers SET full_name=?, company=?, email=?, phone=?, address=?, city=?, plan_id=?, status=?,
@@ -152,10 +158,19 @@ subscribersRouter.put('/:id', asyncHandler((req, res) => {
       v.pppoe_password, v.static_ip, v.mac_address, v.nas_id, v.connection_type, v.billing_day,
       v.expires_at, v.notes, now(), id);
   audit(req.user.id, 'subscriber.update', 'subscriber', id, {}, req.ip);
-  res.json({ subscriber: getSubscriber(id, req.tenantId) });
+  res.json({ subscriber: redactSubscriber(getSubscriber(id, req.tenantId)) });
 }));
 
-subscribersRouter.post('/:id/credentials', asyncHandler((req, res) => {
+subscribersRouter.get('/:id/credentials', requireRoles('admin', 'super_admin', 'technician'), asyncHandler((req, res) => {
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const sub = db.prepare(`SELECT id, account_no, pppoe_username, pppoe_password FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`)
+    .get(id, req.tenantId);
+  if (!sub) fail(404, 'Subscriber not found');
+  audit(req.user.id, 'subscriber.credentials_view', 'subscriber', id, {}, req.ip, req.tenantId);
+  res.json({ pppoe_username: sub.pppoe_username, pppoe_password: sub.pppoe_password });
+}));
+
+subscribersRouter.post('/:id/credentials', requireRoles('admin', 'super_admin', 'technician'), asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
   if (!db.prepare(`SELECT id FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId)) fail(404, 'Subscriber not found');
   const password = strVal(req.body.password, 'password', { max: 100 })

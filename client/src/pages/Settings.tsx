@@ -83,8 +83,8 @@ export default function Settings({ user }: { user: User }) {
       </div></div>
       <div className="card" style={{ alignSelf: 'start' }}><div className="card-header"><div className="card-title">Change My Password</div></div><div className="card-body">
         <Field label="Current Password"><input type="password" value={pw.current_password} onChange={(e) => setPw({ ...pw, current_password: e.target.value })} /></Field>
-        <Field label="New Password" hint="Minimum 6 characters"><input type="password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} /></Field>
-        <button className="btn btn-primary" disabled={!pw.current_password || pw.new_password.length < 6} onClick={changePassword}>Update Password</button>
+        <Field label="New Password" hint="Minimum 8 characters with upper, lower and a number"><input type="password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} /></Field>
+        <button className="btn btn-primary" disabled={!pw.current_password || pw.new_password.length < 8} onClick={changePassword}>Update Password</button>
       </div></div>
     </div>}
 

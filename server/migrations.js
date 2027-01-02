@@ -620,6 +620,604 @@ const MIGRATIONS = [
       ins.run(4,1,'ticket','ticket|complaint|issue','Aapki complaint register karne ke liye apna account number aur masla likhein.',1,ts);
     },
   },
+  {
+    version: 11,
+    name: 'multi_warehouse_inventory',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS warehouses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          code TEXT NOT NULL,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL DEFAULT 'main',
+          address TEXT NOT NULL DEFAULT '',
+          city TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          is_default INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_tenant_code ON warehouses(tenant_id, code);
+        CREATE INDEX IF NOT EXISTS idx_warehouses_tenant ON warehouses(tenant_id, active);
+
+        CREATE TABLE IF NOT EXISTS warehouse_users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          role TEXT NOT NULL DEFAULT 'staff',
+          created_at TEXT NOT NULL,
+          UNIQUE(warehouse_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_warehouse_users_user ON warehouse_users(tenant_id, user_id);
+
+        CREATE TABLE IF NOT EXISTS inventory_categories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          code TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS inventory_stock (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+          quantity INTEGER NOT NULL DEFAULT 0,
+          reserved_qty INTEGER NOT NULL DEFAULT 0,
+          damaged_qty INTEGER NOT NULL DEFAULT 0,
+          defective_qty INTEGER NOT NULL DEFAULT 0,
+          in_transit_qty INTEGER NOT NULL DEFAULT 0,
+          avg_cost_cents INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          UNIQUE(warehouse_id, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_stock_tenant_item ON inventory_stock(tenant_id, item_id);
+        CREATE INDEX IF NOT EXISTS idx_inventory_stock_item ON inventory_stock(item_id);
+
+        CREATE TABLE IF NOT EXISTS inventory_serials (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          serial_number TEXT NOT NULL,
+          mac_address TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'available',
+          batch_no TEXT NOT NULL DEFAULT '',
+          purchase_cost_cents INTEGER NOT NULL DEFAULT 0,
+          warranty_expires_at TEXT,
+          assignment_id INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, serial_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_serials_item ON inventory_serials(item_id, warehouse_id, status);
+        CREATE INDEX IF NOT EXISTS idx_inventory_serials_mac ON inventory_serials(tenant_id, mac_address);
+
+        CREATE TABLE IF NOT EXISTS inventory_movements (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
+          serial_id INTEGER REFERENCES inventory_serials(id) ON DELETE SET NULL,
+          movement_type TEXT NOT NULL,
+          quantity_change INTEGER NOT NULL DEFAULT 0,
+          quantity_after INTEGER NOT NULL DEFAULT 0,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          reference_type TEXT NOT NULL DEFAULT '',
+          reference_id TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_movements_tenant_time ON inventory_movements(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_movements_item ON inventory_movements(item_id, warehouse_id);
+
+        CREATE TABLE IF NOT EXISTS stock_transfers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          transfer_number TEXT NOT NULL,
+          from_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          to_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          notes TEXT NOT NULL DEFAULT '',
+          requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          dispatched_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          received_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          cancelled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          requested_at TEXT NOT NULL,
+          approved_at TEXT,
+          dispatched_at TEXT,
+          received_at TEXT,
+          cancelled_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, transfer_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_transfers_tenant_status ON stock_transfers(tenant_id, status);
+
+        CREATE TABLE IF NOT EXISTS stock_transfer_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          transfer_id INTEGER NOT NULL REFERENCES stock_transfers(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          dispatched_qty INTEGER NOT NULL DEFAULT 0,
+          received_qty INTEGER NOT NULL DEFAULT 0,
+          damaged_qty INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          UNIQUE(transfer_id, item_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS suppliers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          code TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          contact_person TEXT NOT NULL DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          tax_id TEXT NOT NULL DEFAULT '',
+          payment_terms_days INTEGER NOT NULL DEFAULT 30,
+          active INTEGER NOT NULL DEFAULT 1,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_suppliers_tenant ON suppliers(tenant_id, active);
+
+        CREATE TABLE IF NOT EXISTS purchase_orders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          po_number TEXT NOT NULL,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          status TEXT NOT NULL DEFAULT 'draft',
+          subtotal_cents INTEGER NOT NULL DEFAULT 0,
+          tax_cents INTEGER NOT NULL DEFAULT 0,
+          total_cents INTEGER NOT NULL DEFAULT 0,
+          paid_cents INTEGER NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'USD',
+          expected_at TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, po_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_po_tenant_status ON purchase_orders(tenant_id, status);
+
+        CREATE TABLE IF NOT EXISTS purchase_order_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          purchase_order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          received_qty INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS goods_received_notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          grn_number TEXT NOT NULL,
+          purchase_order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE RESTRICT,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          invoice_number TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          received_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          received_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, grn_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS grn_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          grn_id INTEGER NOT NULL REFERENCES goods_received_notes(id) ON DELETE CASCADE,
+          po_item_id INTEGER REFERENCES purchase_order_items(id) ON DELETE SET NULL,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          batch_no TEXT NOT NULL DEFAULT '',
+          warranty_expires_at TEXT,
+          serial_numbers_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS supplier_payments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+          purchase_order_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+          amount_cents INTEGER NOT NULL,
+          method TEXT NOT NULL DEFAULT 'bank_transfer',
+          reference_no TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          paid_at TEXT NOT NULL,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier ON supplier_payments(tenant_id, supplier_id);
+
+        CREATE TABLE IF NOT EXISTS purchase_returns (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          return_number TEXT NOT NULL,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          purchase_order_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          total_cents INTEGER NOT NULL DEFAULT 0,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          completed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, return_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS purchase_return_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          purchase_return_id INTEGER NOT NULL REFERENCES purchase_returns(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS inventory_alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
+          serial_id INTEGER REFERENCES inventory_serials(id) ON DELETE SET NULL,
+          alert_type TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'warning',
+          message TEXT NOT NULL DEFAULT '',
+          data_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'open',
+          acknowledged_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          acknowledged_at TEXT,
+          resolved_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_alerts_tenant ON inventory_alerts(tenant_id, status, alert_type);
+      `);
+
+      // Extend legacy catalog / assignment tables in a backward-compatible way
+      addColumn('inventory_items', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn('inventory_items', 'category_id', 'INTEGER');
+      addColumn('inventory_items', 'barcode', "TEXT NOT NULL DEFAULT ''");
+      addColumn('inventory_items', 'unit', "TEXT NOT NULL DEFAULT 'pcs'");
+      addColumn('inventory_items', 'is_serialized', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'warranty_months', 'INTEGER NOT NULL DEFAULT 12');
+      addColumn('inventory_items', 'default_warehouse_id', 'INTEGER');
+      addColumn('inventory_items', 'cost_cents', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'reorder_qty', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'active', 'INTEGER NOT NULL DEFAULT 1');
+
+      addColumn('asset_assignments', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn('asset_assignments', 'warehouse_id', 'INTEGER');
+      addColumn('asset_assignments', 'serial_id', 'INTEGER');
+      addColumn('asset_assignments', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+      addColumn('asset_assignments', 'ownership', "TEXT NOT NULL DEFAULT 'isp'");
+      addColumn('asset_assignments', 'installed_by', 'INTEGER');
+      addColumn('asset_assignments', 'replaced_by', 'INTEGER');
+      addColumn('asset_assignments', 'return_condition', "TEXT NOT NULL DEFAULT 'good'");
+      addColumn('inventory_serials', 'transfer_id', 'INTEGER');
+
+      const ts = now();
+      const tenants = db.prepare('SELECT id FROM tenants ORDER BY id').all();
+      const defaultCats = ['ONT', 'Router', 'Switch', 'SFP', 'Cable', 'Adapter', 'SIM', 'Other'];
+      for (const t of tenants) {
+        let wh = db.prepare('SELECT * FROM warehouses WHERE tenant_id = ? AND is_default = 1').get(t.id);
+        if (!wh) {
+          const hasMain = db.prepare("SELECT * FROM warehouses WHERE tenant_id = ? AND code = 'MAIN'").get(t.id);
+          if (hasMain) {
+            wh = hasMain;
+            db.prepare('UPDATE warehouses SET is_default = 1 WHERE id = ?').run(wh.id);
+          } else {
+            const r = db.prepare(`INSERT INTO warehouses
+              (tenant_id, code, name, type, is_default, active, created_at, updated_at)
+              VALUES (?, 'MAIN', 'Main Warehouse', 'main', 1, 1, ?, ?)`).run(t.id, ts, ts);
+            wh = db.prepare('SELECT * FROM warehouses WHERE id = ?').get(Number(r.lastInsertRowid));
+          }
+        }
+        const catStmt = db.prepare(`INSERT OR IGNORE INTO inventory_categories (tenant_id, name, code, description, active, created_at)
+          VALUES (?, ?, ?, '', 1, ?)`);
+        for (const c of defaultCats) catStmt.run(t.id, c, c.toUpperCase(), ts);
+
+        // Backfill existing catalog items into the default warehouse stock ledger
+        const items = db.prepare('SELECT * FROM inventory_items WHERE tenant_id = ?').all(t.id);
+        for (const it of items) {
+          db.prepare('UPDATE inventory_items SET default_warehouse_id = ? WHERE id = ?').run(wh.id, it.id);
+          db.prepare(`INSERT OR IGNORE INTO inventory_stock
+            (tenant_id, warehouse_id, item_id, quantity, reserved_qty, damaged_qty, defective_qty, in_transit_qty, avg_cost_cents, updated_at)
+            VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?, ?)`).run(t.id, wh.id, it.id, it.stock_qty, it.cost_cents || it.unit_price_cents || 0, ts);
+        }
+      }
+
+      // Backfill legacy asset assignments into tenant-scoped equipment history + serial registry
+      const legacyAssets = db.prepare('SELECT a.*, i.tenant_id AS item_tenant, i.default_warehouse_id AS item_wh FROM asset_assignments a JOIN inventory_items i ON i.id = a.item_id').all();
+      for (const a of legacyAssets) {
+        const tenantId = a.item_tenant || 1;
+        const whId = a.item_wh || (db.prepare('SELECT id FROM warehouses WHERE tenant_id = ? AND is_default = 1').get(tenantId)?.id || null);
+        db.prepare('UPDATE asset_assignments SET tenant_id = ?, warehouse_id = COALESCE(warehouse_id, ?) WHERE id = ?').run(tenantId, whId, a.id);
+        if (a.serial_number) {
+          const status = a.status === 'assigned' ? 'assigned' : 'returned';
+          db.prepare(`INSERT OR IGNORE INTO inventory_serials
+            (tenant_id, item_id, warehouse_id, serial_number, mac_address, status, assignment_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`).run(tenantId, a.item_id, whId, a.serial_number, status, a.id, a.assigned_at || ts, ts);
+        }
+      }
+
+      // Alert delivery template (reuses existing communications / email infrastructure)
+      const hasTplTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='communication_templates'").get();
+      if (hasTplTable) {
+        db.prepare(`INSERT OR IGNORE INTO communication_templates (key, channel, subject, body, enabled, updated_at)
+          VALUES ('inventory_alert', 'email', 'Inventory alert: {{alert_type}}',
+            'Hello {{name}}, {{message}}. Warehouse: {{warehouse}}. Severity: {{severity}}. Please review the inventory dashboard.', 1, ?)`).run(ts);
+      }
+
+      // Seed warehouse-scoped permissions for documentation/forward compatibility
+      const hasPermTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='permissions'").get();
+      if (hasPermTable) {
+        const insPerm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+        for (const [role, list] of Object.entries({
+          admin: ['inventory.read', 'inventory.write', 'inventory.manage'],
+          super_admin: ['inventory.read', 'inventory.write', 'inventory.manage'],
+          technician: ['inventory.read', 'inventory.write'],
+          support: ['inventory.read', 'inventory.write'],
+          billing: ['inventory.read'],
+        })) for (const p of list) insPerm.run(role, p);
+      }
+    },
+  },
+  {
+    version: 12,
+    name: 'tenant_isolation_hardening',
+    up() {
+      // Child tables that previously inherited tenancy only through joins.
+      for (const t of ['invoice_items', 'ticket_comments', 'quota_alerts', 'quota_overrides', 'ip_allocations', 'audit_logs']) {
+        addColumn(t, 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      }
+      db.exec(`
+        UPDATE invoice_items SET tenant_id = COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1)
+          WHERE tenant_id != COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1);
+        UPDATE ticket_comments SET tenant_id = COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1)
+          WHERE tenant_id != COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1);
+        UPDATE quota_alerts SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1);
+        UPDATE quota_overrides SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1);
+        UPDATE ip_allocations SET tenant_id = COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1)
+          WHERE tenant_id != COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1);
+        UPDATE audit_logs SET tenant_id = COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1)
+          WHERE tenant_id != COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1);
+
+        CREATE INDEX IF NOT EXISTS idx_plans_tenant ON plans(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_invoices_tenant_status ON invoices(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_invoice_items_tenant ON invoice_items(tenant_id, invoice_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_tenant_date ON payments(tenant_id, received_at);
+        CREATE INDEX IF NOT EXISTS idx_tickets_tenant_status ON tickets(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_ticket_comments_tenant ON ticket_comments(tenant_id, ticket_id);
+        CREATE INDEX IF NOT EXISTS idx_notifications_tenant_sub ON notifications(tenant_id, subscriber_id);
+        CREATE INDEX IF NOT EXISTS idx_radius_sessions_tenant ON radius_sessions(tenant_id, start_time);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_tenant ON vouchers(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_network_events_tenant ON network_events(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_announcements_tenant ON announcements(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_ip_pools_tenant ON ip_pools(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_ip_allocations_tenant ON ip_allocations(tenant_id, pool_id);
+        CREATE INDEX IF NOT EXISTS idx_quota_alerts_tenant ON quota_alerts(tenant_id, period);
+        CREATE INDEX IF NOT EXISTS idx_quota_overrides_tenant ON quota_overrides(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant ON audit_logs(tenant_id, created_at);
+      `);
+    },
+  },
+  {
+    version: 13,
+    name: 'ai_intelligence_and_knowledge_base',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ai_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          agent TEXT NOT NULL,
+          user_id INTEGER,
+          prompt TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'completed',
+          provider TEXT NOT NULL DEFAULT 'local',
+          model TEXT NOT NULL DEFAULT '',
+          reply TEXT NOT NULL DEFAULT '',
+          steps_json TEXT NOT NULL DEFAULT '[]',
+          tools_used TEXT NOT NULL DEFAULT '[]',
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          degraded INTEGER NOT NULL DEFAULT 0,
+          error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_runs_tenant_created ON ai_runs(tenant_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS ai_tool_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          run_id INTEGER,
+          tool TEXT NOT NULL,
+          args_json TEXT NOT NULL DEFAULT '{}',
+          ok INTEGER NOT NULL DEFAULT 1,
+          summary TEXT NOT NULL DEFAULT '',
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_tool_log_tenant ON ai_tool_log(tenant_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS ai_usage_daily (
+          tenant_id INTEGER NOT NULL,
+          day TEXT NOT NULL,
+          requests INTEGER NOT NULL DEFAULT 0,
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (tenant_id, day)
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_insights (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          subject_type TEXT NOT NULL DEFAULT '',
+          subject_id TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          body TEXT NOT NULL DEFAULT '',
+          data_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_insights_tenant_kind ON ai_insights(tenant_id, kind, created_at);
+
+        CREATE TABLE IF NOT EXISTS kb_categories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS kb_articles (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          category_id INTEGER REFERENCES kb_categories(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          tags TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'published',
+          views INTEGER NOT NULL DEFAULT 0,
+          helpful_count INTEGER NOT NULL DEFAULT 0,
+          not_helpful_count INTEGER NOT NULL DEFAULT 0,
+          author_id INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, slug)
+        );
+        CREATE INDEX IF NOT EXISTS idx_kb_articles_tenant_status ON kb_articles(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_kb_articles_category ON kb_articles(category_id);
+      `);
+      const perm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+      for (const role of ['billing', 'support', 'technician']) {
+        perm.run(role, 'ai.use');
+        perm.run(role, 'kb.read');
+      }
+      for (const role of ['billing', 'support']) perm.run(role, 'kb.write');
+      perm.run('technician', 'kb.read');
+    },
+  },
+  {
+    version: 14,
+    name: 'asset_assignments_tenant_id',
+    up() {
+      addColumn('asset_assignments', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      db.exec(`
+        UPDATE asset_assignments
+          SET tenant_id = COALESCE((SELECT i.tenant_id FROM inventory_items i WHERE i.id = asset_assignments.item_id), 1)
+          WHERE tenant_id != COALESCE((SELECT i.tenant_id FROM inventory_items i WHERE i.id = asset_assignments.item_id), 1);
+        CREATE INDEX IF NOT EXISTS idx_asset_assignments_tenant ON asset_assignments(tenant_id, status);
+      `);
+    },
+  },
+  {
+    version: 15,
+    name: 'kb_demo_content',
+    up() {
+      const ts = now();
+      const cat = db.prepare('INSERT OR IGNORE INTO kb_categories (tenant_id, name, description, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
+      cat.run(1, 'Getting Started', 'Account setup, portal access and connection basics', 1, ts);
+      cat.run(1, 'Troubleshooting', 'Diagnose common connectivity and equipment problems', 2, ts);
+      cat.run(1, 'Billing & Payments', 'Invoices, payment methods and billing cycle questions', 3, ts);
+      const catId = (name) => db.prepare('SELECT id FROM kb_categories WHERE tenant_id = 1 AND name = ?').get(name)?.id || null;
+      const art = db.prepare(`INSERT OR IGNORE INTO kb_articles
+        (tenant_id, category_id, title, slug, summary, body, tags, status, author_id, created_at, updated_at)
+        VALUES (1, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?)`);
+      art.run(catId('Getting Started'), 'How to sign in to the customer portal',
+        'portal-sign-in',
+        'Use your account number or PPPoE username and password to access invoices and tickets.',
+        'Open the Customer Portal from the login screen. Enter your account number (or PPPoE username) and your portal password. If you have forgotten your password, contact support with your account number for a secure reset. From the portal you can view invoices, pay online (when enabled), check data usage, and open support tickets.',
+        'portal,login,account,password', ts, ts);
+      art.run(catId('Troubleshooting'), 'Internet connection is down: first checks',
+        'internet-down-first-checks',
+        'Power-cycle your router, check the fiber/ONT lights, and look for area outages before calling support.',
+        '1. Check the power and PON/LOS lights on your ONT/router. A red LOS light usually means the fiber signal is missing. 2. Power-cycle the ONT and router for 30 seconds. 3. Check the public status page or portal for active outages in your area. 4. Verify your PPPoE username is configured on the router. 5. If the problem persists, open a support ticket with the LED status and your account number.',
+        'internet,outage,ont,router,pppoe,los', ts, ts);
+      art.run(catId('Billing & Payments'), 'Understanding your invoice and due date',
+        'understanding-invoice-due-date',
+        'Invoices include your monthly plan, discounts, tax, and payments received. Pay before the due date to avoid suspension.',
+        'Each billing cycle generates an invoice on your billing day showing the plan charge, any extra items, discount, tax and total. Payments recorded against the invoice reduce the balance due. Invoices past their due date may be followed by automated dunning reminders and eventual service suspension. Open the invoice in the customer portal or request a PDF copy from support.',
+        'invoice,billing,due date,payment,tax', ts, ts);
+    },
+  },
+  {
+    version: 16,
+    name: 'password_history_and_security_settings',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS password_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          password_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_password_history_user ON password_history(user_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_password_history_tenant ON password_history(tenant_id);
+      `);
+      db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('security_password_history', '5')").run();
+    },
+  },
+  {
+    version: 17,
+    name: 'external_api_usage_tracking',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS api_request_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          api_key_id INTEGER REFERENCES api_keys(id) ON DELETE SET NULL,
+          method TEXT NOT NULL,
+          path TEXT NOT NULL,
+          status_code INTEGER NOT NULL,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          ip_address TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_request_log_key_created ON api_request_log(api_key_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_api_request_log_tenant_created ON api_request_log(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
+      `);
+    },
+  },
 ];
 
   function runMigrations() {

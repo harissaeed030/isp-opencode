@@ -17,16 +17,22 @@ export default function Security({ user }: { user: any }) {
   const [password, setPassword] = useState('');
   const [policy, setPolicy] = useState<any>({});
 
+  const isAdmin = ['admin', 'super_admin'].includes(user?.role);
   const load = useCallback(async () => {
     try {
-      const [ov, se, li, ev, pe] = await Promise.all([
-        api<any>('/security/overview'), api<any>('/security/sessions'),
-        api<any>('/security/login-history'), api<any>('/security/events'), api<any>('/security/permissions'),
-      ]);
-      setOverview(ov); setSessions(se.data); setLogins(li.data); setEvents(ev.data);
-      setPermissions(pe.data); setPolicy(ov.policy);
+      const se = await api<any>('/security/sessions');
+      setSessions(se.data || []);
     } catch (e: any) { toast(e.message, 'error'); }
-  }, [toast]);
+    if (!isAdmin) return;
+    try {
+      const [ov, li, ev, pe] = await Promise.all([
+        api<any>('/security/overview'), api<any>('/security/login-history'),
+        api<any>('/security/events'), api<any>('/security/permissions'),
+      ]);
+      setOverview(ov); setLogins(li.data || []); setEvents(ev.data || []);
+      setPermissions(pe.data || {}); setPolicy(ov.policy || {});
+    } catch (e: any) { toast(e.message, 'error'); }
+  }, [toast, isAdmin]);
   useEffect(() => { load(); }, [load]);
 
   const run = async (fn: () => Promise<any>, msg: string) => {
@@ -47,8 +53,10 @@ export default function Security({ user }: { user: any }) {
     </div>
 
     <div className="tabs">
-      {([['2fa', 'Two-Factor Auth'], ['sessions', 'Sessions'], ['logins', 'Login History'],
-        ['policy', 'Security Policy'], ['events', 'Security Events'], ['permissions', 'RBAC Matrix']] as [Tab, string][])
+      {((isAdmin
+        ? [['2fa', 'Two-Factor Auth'], ['sessions', 'Sessions'], ['logins', 'Login History'],
+           ['policy', 'Security Policy'], ['events', 'Security Events'], ['permissions', 'RBAC Matrix']]
+        : [['2fa', 'Two-Factor Auth'], ['sessions', 'Sessions']]) as [Tab, string][])
         .map(([id, label]) => <button key={id} className={`tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>{label}</button>)}
     </div>
 
@@ -121,14 +129,19 @@ export default function Security({ user }: { user: any }) {
     {tab === 'policy' && <div className="grid grid-2">
       <div className="card"><div className="card-header"><div className="card-title"><Shield size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Authentication Policy</div></div>
         <div className="card-body">
-          <Field label="Require 2FA for Administrators"><select value={policy.security_require_2fa_admin ? 'true' : 'false'} onChange={(e) => setPolicy((p: any) => ({ ...p, security_require_2fa_admin: e.target.value }))}>
+          <Field label="Require 2FA for Administrators"><select value={policy.require_2fa_admin ? 'true' : 'false'} disabled={user?.role !== 'super_admin'} onChange={(e) => setPolicy((p: any) => ({ ...p, require_2fa_admin: e.target.value === 'true' }))}>
             <option value="false">Optional</option><option value="true">Required for admin / super_admin</option></select></Field>
           <div className="form-grid">
-            <Field label="Session Lifetime (hours)"><input type="number" min={1} max={720} value={policy.security_session_hours ?? 168} onChange={(e) => setPolicy((p: any) => ({ ...p, security_session_hours: Number(e.target.value) }))} /></Field>
-            <Field label="Max Failed Logins"><input type="number" min={2} max={20} value={policy.security_max_failed_logins ?? 5} onChange={(e) => setPolicy((p: any) => ({ ...p, security_max_failed_logins: Number(e.target.value) }))} /></Field>
-            <Field label="Lockout Minutes"><input type="number" min={1} max={1440} value={policy.security_lockout_minutes ?? 15} onChange={(e) => setPolicy((p: any) => ({ ...p, security_lockout_minutes: Number(e.target.value) }))} /></Field>
+            <Field label="Session Lifetime (hours)"><input type="number" min={1} max={8760} value={policy.session_hours ?? 168} onChange={(e) => setPolicy((p: any) => ({ ...p, session_hours: Number(e.target.value) }))} /></Field>
+            <Field label="Max Failed Logins"><input type="number" min={1} max={50} value={policy.max_failed_logins ?? 5} onChange={(e) => setPolicy((p: any) => ({ ...p, max_failed_logins: Number(e.target.value) }))} /></Field>
+            <Field label="Lockout Minutes"><input type="number" min={1} max={1440} value={policy.lockout_minutes ?? 15} onChange={(e) => setPolicy((p: any) => ({ ...p, lockout_minutes: Number(e.target.value) }))} /></Field>
           </div>
-          <button className="btn btn-primary" onClick={() => run(() => api('/security/policy', { method: 'PUT', body: policy }), 'Policy updated')}><ShieldCheck size={15} /> Save Policy</button>
+          <button className="btn btn-primary" onClick={() => run(() => api('/security/policy', { method: 'PUT', body: {
+            ...(user?.role === 'super_admin' ? { security_require_2fa_admin: policy.require_2fa_admin ? 'true' : 'false' } : {}),
+            security_session_hours: Number(policy.session_hours ?? 168),
+            security_max_failed_logins: Number(policy.max_failed_logins ?? 5),
+            security_lockout_minutes: Number(policy.lockout_minutes ?? 15),
+          } }), 'Policy updated')}><ShieldCheck size={15} /> Save Policy</button>
         </div>
       </div>
       <div className="card"><div className="card-header"><div className="card-title">Access Controls</div></div>
@@ -137,9 +150,12 @@ export default function Security({ user }: { user: any }) {
           <Field label="Your IP Allowlist (comma-separated CIDRs)"><input defaultValue="" placeholder="e.g. 203.0.113.10, 198.51.100.0/24" id="ip-allowlist" /></Field>
           <button className="btn" onClick={() => run(() => api(`/security/users/${user.id}/ip-allowlist`, { method: 'PUT', body: { ip_allowlist: (document.getElementById('ip-allowlist') as HTMLInputElement)?.value || '' } }), 'IP allowlist updated')}>Apply IP Restriction</button>
           <div className="kpi-label" style={{ marginTop: 12 }}>Portal Controls</div>
-          <div className="row"><label><input type="checkbox" checked={policy.portal_enabled === 'true'} onChange={(e) => setPolicy((p: any) => ({ ...p, portal_enabled: e.target.checked ? 'true' : 'false' }))} /> Customer portal enabled</label></div>
-          <div className="row"><label><input type="checkbox" checked={policy.portal_allow_payments === 'true'} onChange={(e) => setPolicy((p: any) => ({ ...p, portal_allow_payments: e.target.checked ? 'true' : 'false' }))} /> Portal online payments enabled</label></div>
-          <button className="btn" style={{ alignSelf: 'flex-start' }} onClick={() => run(() => api('/security/policy', { method: 'PUT', body: policy }), 'Portal policy updated')}>Save Portal Policy</button>
+          <div className="row"><label><input type="checkbox" checked={policy.portal_enabled === true || policy.portal_enabled === 'true'} onChange={(e) => setPolicy((p: any) => ({ ...p, portal_enabled: e.target.checked }))} /> Customer portal enabled</label></div>
+          <div className="row"><label><input type="checkbox" checked={policy.portal_allow_payments === true || policy.portal_allow_payments === 'true'} onChange={(e) => setPolicy((p: any) => ({ ...p, portal_allow_payments: e.target.checked }))} /> Portal online payments enabled</label></div>
+          <button className="btn" style={{ alignSelf: 'flex-start' }} onClick={() => run(() => api('/security/policy', { method: 'PUT', body: {
+            portal_enabled: (policy.portal_enabled === true || policy.portal_enabled === 'true') ? 'true' : 'false',
+            portal_allow_payments: (policy.portal_allow_payments === true || policy.portal_allow_payments === 'true') ? 'true' : 'false',
+          } }), 'Portal policy updated')}>Save Portal Policy</button>
         </div>
       </div>
     </div>}

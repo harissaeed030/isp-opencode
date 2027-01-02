@@ -3,6 +3,7 @@ import { db, now, audit } from '../db.js';
 import { authRequired, requireRoles } from '../auth.js';
 import { asyncHandler, fail, intVal, strVal, enumVal, buildWhere, paginate } from '../lib/http.js';
 import { createNotification, NOTIFICATION_TEMPLATES } from '../services/notifications.js';
+import { tenantWhere } from '../services/tenancy.js';
 
 export const announcementsRouter = Router();
 announcementsRouter.use(authRequired);
@@ -18,9 +19,9 @@ function parseSegment(raw) {
   return s;
 }
 
-export function matchSubscribers(segment = {}) {
+export function matchSubscribers(segment = {}, tenantId = 1) {
   const s = parseSegment(segment);
-  const conds = []; const params = [];
+  const conds = [tenantWhere(tenantId, 's')]; const params = [tenantId];
   if (s.status && s.status !== 'all') {
     conds.push('s.status = ?'); params.push(enumVal(s.status, VALID_STATUSES, 'segment.status'));
   }
@@ -33,16 +34,17 @@ export function matchSubscribers(segment = {}) {
 }
 
 announcementsRouter.post('/preview', asyncHandler((req, res) => {
-  const recipients = matchSubscribers(req.body?.segment);
+  const recipients = matchSubscribers(req.body?.segment, req.tenantId);
   const byStatus = recipients.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {});
   res.json({ recipient_count: recipients.length, by_status: byStatus, sample: recipients.slice(0, 10) });
 }));
 
 announcementsRouter.get('/', asyncHandler((req, res) => {
   const { page, limit, offset } = paginate(req);
-  const total = db.prepare('SELECT COUNT(*) AS c FROM announcements').get().c;
+  const total = db.prepare(`SELECT COUNT(*) AS c FROM announcements WHERE ${tenantWhere(req.tenantId)}`).get(req.tenantId).c;
   const data = db.prepare(`SELECT a.*, u.full_name AS author_name FROM announcements a
-    LEFT JOIN users u ON u.id = a.created_by ORDER BY a.id DESC LIMIT ? OFFSET ?`).all(limit, offset);
+    LEFT JOIN users u ON u.id = a.created_by WHERE ${tenantWhere(req.tenantId, 'a')} ORDER BY a.id DESC LIMIT ? OFFSET ?`)
+    .all(req.tenantId, limit, offset);
   res.json({ data: data.map((r) => ({ ...r, segment: safeJson(r.segment) })), total, page, limit, pages: Math.ceil(total / limit) });
 }));
 
@@ -55,22 +57,22 @@ announcementsRouter.post('/', requireRoles('admin', 'billing', 'support'), async
   const body = strVal(req.body.body, 'body', { max: 5000, required: true });
   const template = enumVal(req.body.template, NOTIFICATION_TEMPLATES, 'template', 'announcement');
   const segment = parseSegment(req.body.segment);
-  const recipients = matchSubscribers(segment);
+  const recipients = matchSubscribers(segment, req.tenantId);
   if (!recipients.length) fail(400, 'No subscribers match the selected audience');
   if (recipients.length > 5000) fail(400, 'Audience too large (max 5000 recipients per broadcast)');
   const ts = now();
   const segmentJson = JSON.stringify(segment);
-  const r = db.prepare(`INSERT INTO announcements (subject, body, template, segment, recipient_count, created_by, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(subject, body, template, segmentJson, recipients.length, req.user.id, ts);
+  const r = db.prepare(`INSERT INTO announcements (tenant_id, subject, body, template, segment, recipient_count, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(req.tenantId, subject, body, template, segmentJson, recipients.length, req.user.id, ts);
   const id = Number(r.lastInsertRowid);
   const insert = db.prepare(`INSERT INTO notifications
-    (subscriber_id, invoice_id, channel, template, subject, body, status, created_at, sent_at)
-    VALUES (?, NULL, 'in_app', ?, ?, ?, 'sent', ?, ?)`);
-  for (const sub of recipients) insert.run(sub.id, template, subject, body, ts, ts);
+    (tenant_id, subscriber_id, invoice_id, channel, template, subject, body, status, created_at, sent_at)
+    VALUES (?, ?, NULL, 'in_app', ?, ?, ?, 'sent', ?, ?)`);
+  for (const sub of recipients) insert.run(req.tenantId, sub.id, template, subject, body, ts, ts);
   audit(req.user.id, 'announcement.send', 'announcement', id, {
     subject, template, segment, recipient_count: recipients.length,
-  }, req.ip);
+  }, req.ip, req.tenantId);
   res.status(201).json({
     announcement: db.prepare('SELECT * FROM announcements WHERE id = ?').get(id),
     recipient_count: recipients.length,
@@ -79,9 +81,9 @@ announcementsRouter.post('/', requireRoles('admin', 'billing', 'support'), async
 
 announcementsRouter.delete('/:id', requireRoles('admin'), asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  const row = db.prepare('SELECT id, subject FROM announcements WHERE id = ?').get(id);
+  const row = db.prepare(`SELECT id, subject FROM announcements WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!row) fail(404, 'Announcement not found');
-  db.prepare('DELETE FROM announcements WHERE id = ?').run(id);
-  audit(req.user.id, 'announcement.delete', 'announcement', id, { subject: row.subject }, req.ip);
+  db.prepare(`DELETE FROM announcements WHERE id = ? AND ${tenantWhere(req.tenantId)}`).run(id, req.tenantId);
+  audit(req.user.id, 'announcement.delete', 'announcement', id, { subject: row.subject }, req.ip, req.tenantId);
   res.json({ ok: true });
 }));

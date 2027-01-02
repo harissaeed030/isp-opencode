@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity, ArrowLeft, Bell, CreditCard, FileText, Globe, LogOut,
+  Activity, ArrowLeft, Bell, BookOpen, CreditCard, FileText, Globe, LogOut,
   Plus, Printer, Send, ShieldCheck, Ticket, Wifi,
 } from 'lucide-react';
 import { dateTime, duration, gb, getPortalToken, money, num, portalApi, setPortalToken, shortDate, titleCase } from '../api';
@@ -32,6 +32,9 @@ export default function Portal({ onExit }: { onExit: () => void }) {
   const [openTicket, setOpenTicket] = useState<any | null>(null);
   const [comment, setComment] = useState('');
   const [viewInv, setViewInv] = useState<any | null>(null);
+  const [kbArticles, setKbArticles] = useState<any[]>([]);
+  const [kbSearch, setKbSearch] = useState('');
+  const [kbView, setKbView] = useState<any | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!getPortalToken()) return;
@@ -55,6 +58,31 @@ export default function Portal({ onExit }: { onExit: () => void }) {
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
+  const loadKb = useCallback(async (q = '') => {
+    try {
+      const r = await portalApi<any>(`/kb${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+      setKbArticles(r.data || []);
+    } catch { /* knowledge base is optional */ }
+  }, []);
+
+  useEffect(() => { if (tab === 'help') loadKb(kbSearch.trim()); }, [tab, kbSearch, loadKb]);
+
+  const openKb = async (id: number) => {
+    try {
+      const r = await portalApi<any>(`/kb/${id}`);
+      setKbView(r.article);
+    } catch (e: any) { toast(e.message, 'error'); }
+  };
+
+  const kbFeedback = async (helpful: boolean) => {
+    if (!kbView) return;
+    try {
+      const r = await portalApi<any>(`/kb/${kbView.id}/feedback`, { method: 'POST', body: { helpful } });
+      setKbView({ ...kbView, helpful_count: r.helpful_count, not_helpful_count: r.not_helpful_count });
+      toast('Thanks for your feedback');
+    } catch (e: any) { toast(e.message, 'error'); }
+  };
+
   const login = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -72,7 +100,7 @@ export default function Portal({ onExit }: { onExit: () => void }) {
     if (!payInv) return;
     try {
       await portalApi('/payments', { method: 'POST', body: { invoice_id: payInv.id, amount: Number(payAmount), method: payMethod } });
-      toast('Payment submitted — thank you!');
+      toast('Payment claim submitted — it will be credited after verification.');
       setPayInv(null); loadAll();
     } catch (e: any) { toast(e.message, 'error'); }
   };
@@ -147,7 +175,7 @@ export default function Portal({ onExit }: { onExit: () => void }) {
   const s = me.subscriber;
   const sym = me.org.currency_symbol || '$';
   const tabItems = [['overview', 'Overview'], ['invoices', 'Invoices'], ['payments', 'Payments'],
-    ['usage', 'Usage'], ['support', 'Support'], ['notices', 'Notices & Alerts']];
+    ['usage', 'Usage'], ['support', 'Support'], ['help', 'Help & Guides'], ['notices', 'Notices & Alerts']];
 
   return <>
     <div className="topbar" style={{ position: 'sticky' }}>
@@ -308,6 +336,25 @@ export default function Portal({ onExit }: { onExit: () => void }) {
         </table></div></div>
       </>}
 
+      {tab === 'help' && <>
+        <div className="page-header"><div><h1 className="page-title" style={{ fontSize: 18 }}>Help Center</h1>
+          <p className="page-desc">Self-service guides for common questions and troubleshooting.</p></div></div>
+        <div className="card" style={{ marginBottom: 16 }}><div className="card-body" style={{ position: 'relative' }}>
+          <BookOpen size={15} style={{ position: 'absolute', left: 11, top: 22, color: 'var(--text-muted)' }} />
+          <input style={{ paddingLeft: 34 }} placeholder="Search help articles…" value={kbSearch} onChange={(e) => setKbSearch(e.target.value)} />
+        </div></div>
+        <div className="grid grid-2">
+          {kbArticles.map((a) => <div key={a.id} className="card" style={{ padding: 16, cursor: 'pointer' }} onClick={() => openKb(a.id)}>
+            <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+              <span className="cell-strong" style={{ flex: 1 }}>{a.title}</span>
+              {a.category_name && <span className="badge" style={{ textTransform: 'none' }}>{a.category_name}</span>}
+            </div>
+            <div className="cell-sub">{a.summary || 'Read article →'}</div>
+          </div>)}
+        </div>
+        {!kbArticles.length && <div className="card"><Empty text={kbSearch ? 'No articles match your search' : 'No help articles published yet'} /></div>}
+      </>}
+
       {tab === 'notices' && <div className="stack">
         <div className="card"><div className="card-header"><div className="card-title">Network Status & Maintenance</div>
           <div className="spacer" /><button className="btn btn-sm" onClick={async () => {
@@ -373,6 +420,15 @@ export default function Portal({ onExit }: { onExit: () => void }) {
         <div>{c.body}</div></div>)}
       <Field label="Add a reply"><textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Write a message…" /></Field>
       <button className="btn btn-primary btn-sm" disabled={!comment.trim()} onClick={postComment}><Send size={14} /> Send Reply</button>
+    </Modal>}
+
+    {kbView && <Modal title={kbView.title} onClose={() => setKbView(null)} large footer={
+      <><button className="btn btn-sm" onClick={() => kbFeedback(true)}>Helpful ({kbView.helpful_count})</button>
+        <button className="btn btn-sm" onClick={() => kbFeedback(false)}>Not helpful ({kbView.not_helpful_count})</button>
+        <button className="btn btn-primary" onClick={() => setKbView(null)}>Close</button></>
+    }>
+      {kbView.summary && <p className="cell-sub" style={{ fontSize: 13.5, marginTop: 0 }}>{kbView.summary}</p>}
+      <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 13.5, lineHeight: 1.6, margin: 0 }}>{kbView.body}</pre>
     </Modal>}
 
     {viewInv && <Modal title={`Invoice ${viewInv.number}`} onClose={() => setViewInv(null)} large footer={

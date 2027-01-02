@@ -73,6 +73,16 @@ function smtpCommand(socket, cmd, expectCode) {
   });
 }
 
+
+function assertSafeEmail(value, label = 'email') {
+  const addr = String(value || '').trim();
+  if (addr.length > 254 || /[\r\n<>\s]/.test(addr) ||
+      !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(addr)) {
+    throw new Error(`Invalid ${label} address`);
+  }
+  return addr;
+}
+
 /** Native SMTP sender (implicit TLS on 465 or STARTTLS on 587/25), no external deps. */
 export async function sendEmail({ to, subject, body }) {
   const host = env('EMAIL_SMTP_HOST');
@@ -81,6 +91,8 @@ export async function sendEmail({ to, subject, body }) {
   const pass = env('EMAIL_SMTP_PASS');
   const from = env('EMAIL_FROM', user || getSettings().org_email);
   if (!host || !from) throw new Error('EMAIL_SMTP_HOST / EMAIL_FROM are not configured');
+  const safeFrom = assertSafeEmail(from, 'sender');
+  const safeTo = assertSafeEmail(to, 'recipient');
   const secure = port === 465;
   let sock = secure
     ? tls.connect({ host, port, servername: host })
@@ -105,12 +117,14 @@ export async function sendEmail({ to, subject, body }) {
       await smtpCommand(sock, 'AUTH PLAIN', '334');
       await smtpCommand(sock, Buffer.from(`\0${user}\0${pass}`).toString('base64'), '235');
     }
-    await smtpCommand(sock, `MAIL FROM:<${from}>`, '250');
-    await smtpCommand(sock, `RCPT TO:<${to}>`, '250');
+    await smtpCommand(sock, `MAIL FROM:<${safeFrom}>`, '250');
+    await smtpCommand(sock, `RCPT TO:<${safeTo}>`, '250');
     await smtpCommand(sock, 'DATA', '354');
+    const safeBody = String(body ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      .split('\n').map((line) => (line.startsWith('.') ? `.${line}` : line)).join('\r\n');
     const msg = [
-      `From: ${from}`, `To: ${to}`, `Subject: ${String(subject || '').replace(/[\r\n]/g, '')}`,
-      'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', body, '.',
+      `From: ${safeFrom}`, `To: ${safeTo}`, `Subject: ${String(subject || '').replace(/[\r\n]/g, '')}`,
+      'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', safeBody, '.',
     ].join('\r\n');
     await smtpCommand(sock, msg, '250');
     await smtpCommand(sock, 'QUIT', '221');

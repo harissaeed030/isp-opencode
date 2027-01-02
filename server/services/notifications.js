@@ -6,13 +6,14 @@ export const NOTIFICATION_TEMPLATES = [
   'maintenance', 'general', 'announcement', 'welcome', 'quota_warning', 'quota_exceeded',
 ];
 
-export function createNotification({ subscriberId, invoiceId = null, template = 'general', subject, body = '', channel = 'in_app', status = 'sent' }) {
+export function createNotification({ subscriberId, invoiceId = null, template = 'general', subject, body = '', channel = 'in_app', status = 'sent', tenantId = null }) {
   if (!subscriberId) return null;
   const ts = now();
+  const tenant = Number(tenantId) || Number(db.prepare('SELECT tenant_id FROM subscribers WHERE id = ?').get(subscriberId)?.tenant_id) || 1;
   const result = db.prepare(`INSERT INTO notifications
-    (subscriber_id, invoice_id, channel, template, subject, body, status, created_at, sent_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(subscriberId, invoiceId ?? null, channel, template, String(subject || ''), String(body || ''), status, ts, status === 'sent' ? ts : null);
+    (tenant_id, subscriber_id, invoice_id, channel, template, subject, body, status, created_at, sent_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(tenant, subscriberId, invoiceId ?? null, channel, template, String(subject || ''), String(body || ''), status, ts, status === 'sent' ? ts : null);
   return db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(result.lastInsertRowid));
 }
 
