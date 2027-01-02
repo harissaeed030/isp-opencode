@@ -1,0 +1,96 @@
+# Autonomous Completion Audit
+
+Date: 2026-01-02
+Branch: `feature/autonomous-phase-15` (from `main` `4ec2cfd`)
+
+## Commands Run and Results
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Client typecheck | `corepack pnpm exec tsc -p client/tsconfig.json --noEmit` | Pass (no errors) |
+| Production build | `corepack pnpm build` | Pass (Vite build; bundle size warning only) |
+| AI tests | `node --test tests/ai.test.js` | 9/9 pass |
+| KB + search tests | `node --test tests/kb.test.js` | 5/5 pass |
+| Production/health tests | `node --test tests/production.test.js` | 3/3 pass |
+| Tenant isolation tests | `node --test tests/tenant_isolation.test.js` | 9/9 pass |
+| Full suite | `node --test tests/*.test.js` | 72 tests: **71 pass, 1 fail** (pre-existing date-sensitive FUP test) |
+| Migration status | `node -e "import('./server/db.js').then(m => console.log(m.migrationStatus()))"` | latest = 15; idempotent re-run applies 0 |
+
+### Known Failure (Pre-existing, Not Caused by This Branch)
+
+`tests/features3.test.js` → “FUP usage quotas, evaluation, overrides and RADIUS throttling”
+fails on `assert.ok(db.prepare('SELECT COUNT(*) AS c FROM quota_alerts').get().c > 0)`.
+The seeded RADIUS sessions that drive quota evaluation are relative to the current date; near the
+start of a month (2027-01-02 in this environment) the evaluation window contains no usage, so no
+alerts are generated. This was independently reproduced on unmodified `main`. The test was not
+weakened or deleted; it is reported honestly here.
+
+## Delivered on This Branch
+
+1. **Tenant isolation hardening (commit `f0f532c`)**
+   - Migration v12: `tenant_id` on child/legacy tables (`invoice_items`, `ticket_comments`,
+     `quota_alerts`, `quota_overrides`, `ip_allocations`, `audit_logs`) with backfill and indexes.
+   - All tenant-scoped APIs filter by `req.tenantId`; cross-tenant IDs return 404/403.
+   - `/api/settings` never returns `token_secret` or `radius_secret`; secret writes restricted to
+     `super_admin`; audit details redact secrets.
+   - Tenant-scoped backup export; full restore/reset requires `super_admin`.
+   - 9 dedicated cross-tenant/IDOR/secret tests.
+
+2. **Production readiness**
+   - `server/lib/logger.js`: JSON logs, `X-Request-Id`, recursive secret redaction.
+   - `/api/health/live`, `/api/health/ready` (DB, migration version, storage writability).
+   - `Dockerfile` (multi-stage, non-root, volume), `docker-compose.yml`, `.dockerignore`.
+   - `.github/workflows/ci.yml`: install, typecheck, build, test, migration smoke.
+   - `docs/DEPLOYMENT.md`, `docs/OPERATIONS_RUNBOOK.md`.
+
+3. **AI subsystem**
+   - `server/services/ai/providers.js`: deterministic `local` provider + optional
+     OpenAI-compatible provider with timeout and safe fallback; env-only API key.
+   - `server/services/ai/tools.js`: 15 allow-listed read-only tenant-scoped tools, execution
+     logging to `ai_tool_log`, bounded output.
+   - `server/services/ai/agents.js`: eight agents with role allow-lists and deterministic
+     synthesizers that cite only tool data.
+   - `server/services/ai/forecast.js`: linear regression projections (revenue, bandwidth),
+     churn-risk scoring, inventory stock-out/reorder projections.
+   - `server/services/ai/index.js`: run orchestration, budget enforcement (HTTP 429),
+     usage accounting, insights generation, audit logging.
+   - `server/routes/ai.js`: `/api/ai/health`, `/agents`, `/agents/:id/run`, `/runs`, `/runs/:id`,
+     `/tool-logs`, `/insights`, `/insights/refresh`, `/forecast/{revenue,bandwidth,inventory}`,
+     `/churn`, `/budget`.
+   - Migrations v13 (AI + KB tables/permissions) and v14 (`asset_assignments.tenant_id` fix
+     discovered during AI tool testing).
+   - `client/src/pages/AI.tsx` + sidebar navigation and route.
+
+4. **Knowledge base**
+   - Migration v13 tables (`kb_categories`, `kb_articles`) + v15 seeded starter articles.
+   - `server/routes/kb.js`: categories/articles CRUD, search, feedback, RBAC (`kb.read`/`kb.write`).
+   - Portal Help Center: `GET /api/portal/kb`, `GET /api/portal/kb/:id` (view counter),
+     `POST /api/portal/kb/:id/feedback`, plus portal “Help & Guides” tab.
+   - Support AI agent searches KB via `kb_search` tool.
+   - `client/src/pages/KnowledgeBase.tsx` management UI.
+
+5. **Global search**
+   - `server/routes/search.js` with multi-term tenant-scoped search over subscribers, invoices,
+     tickets, inventory and published KB articles.
+   - Topbar search in `client/src/components/Layout.tsx` with keyboard escape and click-away.
+
+6. **Documentation**
+   - `docs/MASTER_IMPLEMENTATION_ROADMAP.md`, this audit, `docs/FEATURE_COMPLETION_MATRIX.md`,
+     `docs/PRODUCTION_READINESS_REPORT.md`, README accuracy update, `.env.example` AI vars,
+     `docs/DEPLOYMENT.md` AI env vars.
+
+## Explicit Non-Claims / Limitations
+
+- No browser screenshots or visual regression: no headless browser attached in this environment.
+- Docker image and CI workflow were authored and locally reviewed; Docker build/CI execution was
+  not run here.
+- External integrations (MikroTik/OLT/SNMP/TR-069 ACS/payment gateways/WhatsApp/SMS/SMTP) are
+  code-complete against documented protocols but need real credentials/equipment for live
+  verification. TR-069 provisioning stores a profile and marks status; it does not perform an ACS
+  push.
+- Multi-warehouse inventory (Phase 14.5) remains on open PR #2 and was intentionally not merged or
+  duplicated on this branch.
+- Cross-tenant globally unique columns (`plans.code`, `account_no`, usernames) remain global unique;
+  creating a conflicting value returns 409. Converting to per-tenant uniqueness needs a future
+  table-rebuild migration.
+- No production deployment, secret rotation, destructive data action, or PR merge was performed.

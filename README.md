@@ -2,7 +2,7 @@
 
 A full-stack, self-contained ISP operations platform covering subscriber management, billing and collections, a built-in RADIUS/PPPoE server, support tickets, reporting, and staff administration.
 
-Built with **Node.js 22+** (`node:sqlite` — no native modules to compile), **Express 5**, **React 19**, **Vite 6**, **TypeScript**, **Recharts**, and **lucide-react**.
+Built with **Node.js 24** (`node:sqlite` — no native modules to compile; minimum 22.5), **Express 5**, **React 19**, **Vite 6**, **TypeScript**, **Recharts**, and **lucide-react**.
 
 ---
 
@@ -38,7 +38,8 @@ Additional demo accounts:
 
 ```bash
 corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
-corepack pnpm test      # 46 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT)
+corepack pnpm test      # 72 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT, tenant isolation, AI agents/forecasts, knowledge base, search, health/logging)
+corepack pnpm exec tsc -p client/tsconfig.json --noEmit  # client typecheck
 corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
 corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
 ```
@@ -60,6 +61,10 @@ corepack pnpm seed      # seed demo data (use --force to overwrite existing data
 | `SMS_GATEWAY_URL` | — | Generic SMS gateway HTTP endpoint |
 | `EMAIL_SMTP_HOST` | — | SMTP host for email notifications |
 | `EMAIL_SMTP_USER` / `EMAIL_SMTP_PASS` | — | SMTP credentials |
+| `ISP_AI_PROVIDER` | `local` | `local` deterministic AI (no network) or `openai` (OpenAI-compatible endpoint) |
+| `ISP_AI_MODEL` / `ISP_AI_BASE_URL` / `ISP_AI_API_KEY` | `gpt-4o-mini` / OpenAI URL / — | Optional external AI provider; any failure falls back to local mode |
+| `ISP_AI_DAILY_REQUEST_LIMIT` / `ISP_AI_DAILY_TOKEN_LIMIT` | `200` / `500000` | Per-tenant daily AI budgets (HTTP 429 when exhausted) |
+| `ISP_LOG_LEVEL` / `ISP_LOG_SILENT` | `info` / unset | Structured logging verbosity / silence (tests) |
 
 See `.env.example` for the full list of enterprise environment variables.
 
@@ -223,14 +228,34 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 - Scoped to a single subscriber via `scope: 'portal'` token — same strict isolation as the customer portal.
 
 ### 27. Advanced Feature Roadmap (Phase 14+)
-- AI/ML anomaly detection (shipped), TR-069 auto-provisioning, mobile app API (shipped), SLA management (shipped).
-- Multi-warehouse inventory, DNS/DHCP management, bandwidth shaping, email-to-ticket, WhatsApp chatbot, API rate plans.
+- AI/ML anomaly detection (shipped), mobile app API (shipped), SLA management (shipped), DNS/DHCP/shaping/rate-plan records, email-to-ticket ingest, WhatsApp chatbot intents, API keys, TR-069 device profiles.
+- TR-069 status: devices/profiles are stored and marked provisioned after saving a config profile; the app does **not** push configuration to an ACS. A live ACS/GenieACS integration is still required for real remote provisioning.
+- Multi-warehouse inventory (warehouses, per-warehouse stock, stock ledger, serial registry, transfers, UI) is implemented and verified on open PR #2 (`feature/phase-14.5-multi-warehouse-inventory`), pending review/merge.
+
+### 28. AI Intelligence & Agents
+- Provider abstraction: deterministic `local` provider (default, no network calls) plus optional OpenAI-compatible provider via environment variables; slow/failed/unconfigured providers fall back to local and mark the run `degraded`.
+- Eight role-aware agents: Network Ops, Billing, Support, Inventory, Security, Finance, Reporting, System Admin.
+- Safe tools: 15 allow-listed, read-only, tenant-scoped data tools (network, billing, support, KB search, inventory, security, finance, KPI, churn, forecasts, system status). No arbitrary SQL, shell, or write tools.
+- Governance: per-tenant daily request/token budgets (HTTP 429), `ai_runs` history, `ai_tool_log`, `ai_usage_daily`, and `ai.agent.run` audit entries.
+- Deterministic analytics: revenue and bandwidth linear-regression forecasts, subscriber churn-risk scoring, inventory stock-out/reorder projections, and persisted insights.
+- UI: **AI Agents & Forecasts** page (agent console, insights, forecast charts, churn/inventory tables, run history).
+
+### 29. Knowledge Base
+- Tenant-scoped categories and articles with slugs, tags, draft/published status, view counts and helpfulness feedback.
+- Staff management page (**Knowledge Base**) plus search; published articles appear in the customer portal **Help & Guides** tab.
+- The Support AI agent searches published articles through the `kb_search` tool. Starter articles are seeded for tenant 1 by migration v15.
+
+### 30. Global Search, Tenant Isolation & Production Readiness
+- Topbar quick search (`GET /api/search?q=`) across subscribers, invoices, tickets, inventory and published KB articles; always tenant-scoped and multi-term.
+- Tenant isolation hardening: migration v12 adds/backfills `tenant_id` on child tables; all legacy APIs filter by tenant; settings never expose `token_secret`/`radius_secret`; tenant-scoped backups; super-admin-only restore/reset.
+- Structured JSON logging with `X-Request-Id` and recursive secret redaction; `/api/health/live` and `/api/health/ready`.
+- Multi-stage non-root `Dockerfile`, `docker-compose.yml`, GitHub Actions CI (typecheck/build/test/migration smoke), deployment guide and operations runbook.
 
 ---
 
 ## API Overview
 
-All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/login`, and `/api/public/status` are public; staff endpoints require `Authorization: Bearer <staff token>`, and `/api/portal/*` (other than login) requires `Authorization: Bearer <portal token>`.
+All endpoints are under `/api`. `/api/health`, `/api/health/live`, `/api/health/ready`, `/api/auth/login`, `/api/portal/login`, and `/api/public/status` are public; staff endpoints require `Authorization: Bearer <staff token>`, and `/api/portal/*` (other than login) requires `Authorization: Bearer <portal token>`.
 
 | Area | Endpoints |
 |---|---|
@@ -242,7 +267,7 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Network | `GET/POST /network/nas`, `GET/PUT/DELETE /network/nas/:id`, `GET /network/nas/:id/config`, `GET /network/sessions`, `GET /network/sessions/export.csv`, `POST /network/sessions/:id/disconnect`, `POST /network/sessions/simulate`, `GET /network/radius/status`, `GET /network/radius/config/:file`, `GET /network/radius/events`, `GET/POST/PUT/DELETE /network/events` |
 | Tickets | `GET/POST /tickets`, `GET/PUT/DELETE /tickets/:id`, `POST /tickets/:id/comments`, `GET /tickets/export.csv` |
 | Reports | `GET /reports/revenue`, `GET /reports/subscribers`, `GET /reports/bandwidth?days=14`, `GET /reports/export/:type` |
-| Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET /portal/quota`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status` |
+| Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET /portal/quota`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status`, `GET /portal/kb`, `GET /portal/kb/:id`, `POST /portal/kb/:id/feedback` |
 | Public Status | `GET /public/status` |
 | Inventory | `GET /inventory/summary`, `GET/POST /inventory/items`, `PUT/DELETE /inventory/items/:id`, `GET/POST /inventory/assignments`, `POST /inventory/assignments/:id/return`, `GET /inventory/export.csv` |
 | Collections | `GET /notifications`, `POST /dunning/run` (`{ dry_run: true }` for preview) |
@@ -262,6 +287,10 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Anomaly | `GET /anomaly/scores`, `GET /anomaly/events`, `POST /anomaly/events/:id/acknowledge`, `GET/PUT /anomaly/settings` |
 | Mobile | `GET /mobile/me`, `GET /mobile/usage`, `GET /mobile/invoices`, `GET /mobile/invoices/:id/pdf`, `POST /mobile/payments`, `GET/POST /mobile/tickets`, `GET /mobile/profile` |
 | SLA | `GET/POST /sla/policies`, `GET /sla/report`, `GET /sla/credits`, `POST /sla/credits/apply`, `GET /sla/credit-log` |
+| AI | `GET /ai/health`, `GET /ai/agents`, `POST /ai/agents/:id/run`, `GET /ai/runs`, `GET /ai/runs/:id`, `GET /ai/tool-logs`, `GET /ai/insights`, `POST /ai/insights/refresh`, `GET /ai/forecast/{revenue,bandwidth,inventory}`, `GET /ai/churn`, `GET /ai/budget` |
+| Knowledge Base | `GET/POST /kb/categories`, `PUT/DELETE /kb/categories/:id`, `GET/POST /kb/articles`, `GET/PUT/DELETE /kb/articles/:id`, `GET /kb/search?q=`, `POST /kb/articles/:id/feedback` |
+| Global Search | `GET /search?q=` |
+| Health | `GET /health`, `GET /health/live`, `GET /health/ready` |
 | Ops | `GET/POST/PUT/DELETE /ops/rate-plans`, `GET/POST/DELETE /ops/api-keys`, `GET/POST/PUT/DELETE /ops/dns`, `GET/POST/DELETE /ops/dhcp`, `GET/POST/PUT/DELETE /ops/shaping`, `GET/POST /ops/tr069`, `POST /ops/tr069/:id/provision`, `GET/POST/DELETE /ops/email-ticket-rules`, `POST /ops/email-ticket-rules/ingest`, `GET/POST/DELETE /ops/chatbot/intents`, `POST /ops/chatbot/reply` |
 
 Collection endpoints support `page`, `limit`, `search`, and resource-specific filters (`status`, `plan_id`, `priority`, `method`, etc.).
@@ -282,7 +311,7 @@ isp-suite/
 │                           Tickets, Reports, Settings, Portal, Inventory, Events,
 │                           Notifications, Vouchers, Quotas, IPAM, Announcements,
 │                           MikroTik, OLT, NetworkMonitor, EnterpriseBilling, Security,
-│                           Anomaly, SLA
+│                           Anomaly, SLA, Ops, AI, KnowledgeBase
 ├── server/
 │   ├── index.js            app factory, static dist serving, startup/shutdown
 │   ├── db.js               SQLite schema, settings, audit, scrypt hashing
@@ -291,22 +320,29 @@ isp-suite/
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
 │   ├── lib/pdf.js          dependency-free PDF report generator
 │   ├── lib/xlsx.js         dependency-free XLSX (OOXML) report generator
-│   ├── migrations.js       idempotent versioned schema migrations (v1–v9)
+│   ├── migrations.js       idempotent versioned schema migrations (v1–v15)
 │   ├── services/           billing.js, radius.js, notifications.js, dunning.js,
 │   │                       quotas.js, ipam.js, routeros.js, mikrotik.js, olt.js,
 │   │                       olt/adapters.js, snmp.js, monitoring.js, finance.js,
 │   │                       crypto.js, security.js, tenancy.js, communications.js,
-│   │                       payments/gateways.js, anomaly.js, sla.js
+│   │                       payments/gateways.js, anomaly.js, sla.js,
+│                       ai/{providers,tools,agents,forecast,index}.js
 │   └── routes/             auth, dashboard, subscribers, plans, billing, network,
 │                           tickets, reports, settings, portal, inventory, events,
 │                           dunning, vouchers, quotas, ipam, announcements,
 │                           mikrotik, olt, monitoring, finance, payments-gateway,
-│                           communications, saas, security, anomaly, mobile, sla
+│                           communications, saas, security, anomaly, mobile, sla,
+│                           ai, kb, search
 ├── scripts/                dev.mjs, seed.js, radius-test.js
-├── tests/                  api.test.js, features.test.js, features3.test.js,
-│                           enterprise.test.js
-├── docs/                   ENTERPRISE_ROADMAP.md, SECURITY_AUDIT_REPORT.md
-├── .env.example            enterprise environment variable reference
+├── tests/                  api, features, features3, enterprise, phase14,
+│                           tenant_isolation, production, ai, kb
+├── docs/                   DEPLOYMENT, OPERATIONS_RUNBOOK, MASTER_IMPLEMENTATION_ROADMAP,
+│                           AUTONOMOUS_COMPLETION_AUDIT, FEATURE_COMPLETION_MATRIX,
+│                           PRODUCTION_READINESS_REPORT, ENTERPRISE_ROADMAP, SECURITY_AUDIT_REPORT
+├── Dockerfile              multi-stage non-root image
+├── docker-compose.yml      hardened compose with persistent volume
+├── .github/workflows/      CI (typecheck, build, tests, migration smoke)
+├── .env.example            enterprise + AI environment variable reference
 └── dist/                   compiled frontend (served by Express)
 ```
 
@@ -317,6 +353,7 @@ isp-suite/
 - SQLite uses WAL mode and foreign keys; a single Node process owns the database file.
 - For production deployments set `ISP_TOKEN_SECRET` to a strong random value, place the server behind TLS, and restrict UDP ports 1812/1813/3799 and the NAS shared secrets to trusted networks.
 - RADIUS configuration files exported from this app are compatible with FreeRADIUS 3.x clients/authorization sections; NAS equipment should be configured with the shared secret stored in **NAS Devices**.
-- Enterprise adapters (MikroTik RouterOS, OLT Telnet/SNMP, JazzCash/Easypaisa, WhatsApp/SMTP) require external credentials/accounts. Validate against vendor sandboxes before production use. No secrets are stored in source code — all are read from environment variables.
-- See `docs/SECURITY_AUDIT_REPORT.md` for the enterprise security audit and `docs/ENTERPRISE_ROADMAP.md` for the phased implementation roadmap.
+- Enterprise adapters (MikroTik RouterOS, OLT Telnet/SNMP, TR-069 ACS, JazzCash/Easypaisa, WhatsApp/SMS/SMTP, AI provider) require external credentials/accounts. Validate against vendor sandboxes before production use. No secrets are stored in source code — all are read from environment variables. TR-069 provisioning stores a profile and status only; it does not push configuration to an ACS.
+- Pre-existing test note: `tests/features3.test.js` FUP test is date-sensitive near the start of a month and was independently reproduced on unmodified `main`; 71/72 tests pass on 2027-01-02.
+- See `docs/AUTONOMOUS_COMPLETION_AUDIT.md` for latest verification results, `docs/PRODUCTION_READINESS_REPORT.md` for readiness status, `docs/MASTER_IMPLEMENTATION_ROADMAP.md` for phase status, and `docs/DEPLOYMENT.md` / `docs/OPERATIONS_RUNBOOK.md` for production operations.
 - Database migrations are idempotent and backward-compatible (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`). Existing production data is preserved on upgrade — no demo reseed occurs automatically.
