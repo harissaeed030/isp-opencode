@@ -102,6 +102,7 @@ export function publicUser(user) {
     email: user.email,
     role: user.role,
     active: Boolean(user.active),
+    tenant_id: user.tenant_id || 1,
     last_login_at: user.last_login_at || null,
     created_at: user.created_at || null,
   };

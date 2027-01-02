@@ -39,11 +39,17 @@ import { financeRouter } from './routes/finance.js';
 import { saasRouter } from './routes/saas.js';
 import { communicationsRouter } from './routes/communications.js';
 import { opsRouter } from './routes/ops.js';
+import { aiRouter } from './routes/ai.js';
+import { kbRouter } from './routes/kb.js';
+import { searchRouter } from './routes/search.js';
 import { warehouseRouter } from './routes/warehouse.js';
 import { warehouseStockRouter } from './routes/warehouse-stock.js';
 import { warehouseTransfersRouter } from './routes/warehouse-transfers.js';
 import { warehouseProcurementRouter } from './routes/warehouse-procurement.js';
 import { startMonitorLoop, stopMonitorLoop } from './services/monitoring.js';
+import { logger, requestContext } from './lib/logger.js';
+import { migrationStatus } from './db.js';
+import { DB_PATH } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
@@ -51,6 +57,7 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 export function createApp(radiusEvents = []) {
   const app = express();
   app.disable('x-powered-by');
+  app.use(requestContext());
   app.use(securityHeaders);
   app.use(apiRateLimit);
   app.use(express.json({ limit: '25mb' }));
@@ -60,6 +67,36 @@ export function createApp(radiusEvents = []) {
     ok: true, name: 'ISP Suite', version: '1.0.0', time: now(),
     radius_events: radiusEvents.length,
   }));
+  // Liveness: process is up; does not touch dependencies.
+  app.get('/api/health/live', (_req, res) => res.json({ ok: true, status: 'live', time: now() }));
+  // Readiness: database reachable, migrations applied, storage writable.
+  app.get('/api/health/ready', (_req, res) => {
+    const checks = {};
+    let ready = true;
+    try {
+      db.prepare('SELECT 1 AS ok').get();
+      checks.database = 'ok';
+    } catch (e) {
+      ready = false; checks.database = String(e.message || 'error');
+    }
+    try {
+      const st = migrationStatus();
+      checks.migrations = st.current_version >= st.latest_version ? 'ok' : 'pending';
+      if (checks.migrations !== 'ok') ready = false;
+    } catch (e) {
+      ready = false; checks.migrations = String(e.message || 'error');
+    }
+    try {
+      fs.accessSync(path.dirname(DB_PATH), fs.constants.W_OK);
+      checks.storage = 'ok';
+    } catch {
+      ready = false; checks.storage = 'readonly';
+    }
+    res.status(ready ? 200 : 503).json({
+      ok: ready, status: ready ? 'ready' : 'not_ready', time: now(),
+      version: '1.0.0', checks,
+    });
+  });
   app.use('/api/auth', authRouter);
   app.use('/api/public', publicStatusRouter);
   app.use('/api/gateways', gatewayWebhookRouter);
@@ -102,6 +139,9 @@ export function createApp(radiusEvents = []) {
   app.use('/api/saas', saasRouter);
   app.use('/api/communications', communicationsRouter);
   app.use('/api/ops', opsRouter);
+  app.use('/api/ai', aiRouter);
+  app.use('/api/kb', kbRouter);
+  app.use('/api/search', searchRouter);
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
 
@@ -124,8 +164,8 @@ export function createApp(radiusEvents = []) {
     if (err?.message === 'FORBIDDEN') return res.status(403).json({ error: 'Insufficient permissions' });
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Payload too large' });
     if (err instanceof SyntaxError && 'body' in err) return res.status(400).json({ error: 'Malformed JSON body' });
-    console.error('[api]', err);
-    res.status(500).json({ error: 'Internal server error' });
+    logger.error('unhandled_error', { request_id: _req.id || null, message: err?.message, stack: err?.stack });
+    res.status(500).json({ error: 'Internal server error', request_id: _req.id || undefined });
   });
 
   return app;
@@ -136,7 +176,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   if (isEmpty()) {
     const result = seedDatabase();
-    console.log('[seed] Demo data created:', result);
+    logger.info('seed_completed', result);
   }
   const radiusEvents = [];
   const radius = new RadiusServer({
@@ -151,8 +191,11 @@ if (isMain) {
   const port = Number(process.env.PORT) || 3000;
   const host = process.env.HOST || '0.0.0.0';
   const server = createApp(radiusEvents).listen(port, host, () => {
-    console.log(`[isp-suite] http://localhost:${port}`);
-    console.log('[isp-suite] Default login: admin / admin123');
+    logger.info('server_started', { host, port, node: process.version });
+  });
+  server.on('error', (err) => {
+    logger.error('server_error', { message: err.message });
+    process.exitCode = 1;
   });
 
   const shutdown = () => {
@@ -162,4 +205,7 @@ if (isMain) {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    logger.error('unhandled_rejection', { message: reason?.message || String(reason) });
+  });
 }

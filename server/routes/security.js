@@ -21,8 +21,8 @@ securityRouter.get('/security/overview', adminOnly, asyncHandler((req, res) => {
       max_failed_logins: Number(getSettings().security_max_failed_logins) || 5,
       lockout_minutes: Number(getSettings().security_lockout_minutes) || 15,
     },
-    active_sessions: db.prepare('SELECT COUNT(*) AS c FROM user_sessions WHERE revoked_at IS NULL').get().c,
-    two_factor_users: db.prepare('SELECT COUNT(*) AS c FROM users WHERE two_factor_enabled = 1').get().c,
+    active_sessions: db.prepare('SELECT COUNT(*) AS c FROM user_sessions WHERE revoked_at IS NULL AND tenant_id = ?').get(tenantId).c,
+    two_factor_users: db.prepare('SELECT COUNT(*) AS c FROM users WHERE two_factor_enabled = 1 AND tenant_id = ?').get(tenantId).c,
     recent_events: db.prepare('SELECT * FROM security_events WHERE tenant_id = ? ORDER BY id DESC LIMIT 20').all(tenantId),
     recent_logins: db.prepare('SELECT * FROM login_history WHERE tenant_id = ? ORDER BY id DESC LIMIT 20').all(tenantId),
   });
@@ -66,10 +66,13 @@ securityRouter.post('/security/2fa/disable', authRequired, asyncHandler((req, re
 
 // Sessions & login history
 securityRouter.get('/security/sessions', authRequired, asyncHandler((req, res) => {
-  const rows = req.user.role === 'admin' || req.user.role === 'super_admin'
+  const rows = req.user.role === 'super_admin'
     ? db.prepare(`SELECT s.*, u.username, u.full_name FROM user_sessions s
                   LEFT JOIN users u ON u.id = s.user_id ORDER BY s.created_at DESC LIMIT 100`).all()
-    : db.prepare('SELECT * FROM user_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').all(req.user.id);
+    : req.user.role === 'admin'
+      ? db.prepare(`SELECT s.*, u.username, u.full_name FROM user_sessions s
+                    LEFT JOIN users u ON u.id = s.user_id WHERE s.tenant_id = ? ORDER BY s.created_at DESC LIMIT 100`).all(req.tenantId || 1)
+      : db.prepare('SELECT * FROM user_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').all(req.user.id);
   res.json({ data: rows.map((r) => ({ ...r, is_current: r.token_jti === req.user.token_jti })) });
 }));
 
@@ -77,7 +80,9 @@ securityRouter.delete('/security/sessions/:jti', authRequired, asyncHandler((req
   const jti = strVal(req.params.jti, 'jti', { max: 80, required: true });
   const row = db.prepare('SELECT * FROM user_sessions WHERE token_jti = ?').get(jti);
   if (!row) fail(404, 'Session not found');
-  if (row.user_id !== req.user.id && req.user.role !== 'admin' && req.user.role !== 'super_admin') fail(403, 'Not allowed');
+  const sameTenant = Number(row.tenant_id) === Number(req.tenantId || 1);
+  const isAdminOfTenant = req.user.role === 'admin' && sameTenant;
+  if (row.user_id !== req.user.id && req.user.role !== 'super_admin' && !isAdminOfTenant) fail(403, 'Not allowed');
   db.prepare('UPDATE user_sessions SET revoked_at = ? WHERE token_jti = ?').run(now(), jti);
   audit(req.user.id, 'security.session_revoke', 'session', jti, {}, req.ip);
   res.json({ ok: true });
@@ -90,13 +95,20 @@ securityRouter.post('/security/sessions/revoke-all', authRequired, asyncHandler(
 }));
 
 securityRouter.get('/security/login-history', adminOnly, asyncHandler((req, res) => {
-  const rows = db.prepare(`SELECT l.*, u.full_name FROM login_history l
-    LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT ?`).all(intVal(req.query.limit, 'limit', { min: 1, max: 200, def: 100 }));
+  const limit = intVal(req.query.limit, 'limit', { min: 1, max: 200, def: 100 });
+  const rows = req.user.role === 'super_admin'
+    ? db.prepare(`SELECT l.*, u.full_name FROM login_history l
+        LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT ?`).all(limit)
+    : db.prepare(`SELECT l.*, u.full_name FROM login_history l
+        LEFT JOIN users u ON u.id = l.user_id WHERE l.tenant_id = ? ORDER BY l.id DESC LIMIT ?`).all(req.tenantId || 1, limit);
   res.json({ data: rows });
 }));
 
 securityRouter.get('/security/events', adminOnly, asyncHandler((req, res) => {
-  res.json({ data: db.prepare('SELECT * FROM security_events ORDER BY id DESC LIMIT 200').all() });
+  const rows = req.user.role === 'super_admin'
+    ? db.prepare('SELECT * FROM security_events ORDER BY id DESC LIMIT 200').all()
+    : db.prepare('SELECT * FROM security_events WHERE tenant_id = ? ORDER BY id DESC LIMIT 200').all(req.tenantId || 1);
+  res.json({ data: rows });
 }));
 
 // IP allowlist, policy and permissions
@@ -110,7 +122,9 @@ securityRouter.put('/security/policy', adminOnly, asyncHandler((req, res) => {
 
 securityRouter.put('/security/users/:id/ip-allowlist', adminOnly, asyncHandler((req, res) => {
   const id = intVal(req.params.id, 'id', { min: 1, required: true });
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  const user = req.user.role === 'super_admin'
+    ? db.prepare('SELECT * FROM users WHERE id = ?').get(id)
+    : db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(id, req.tenantId || 1);
   if (!user) fail(404, 'User not found');
   const list = String(req.body.ip_allowlist || '').split(',').map((s) => s.trim()).filter(Boolean);
   for (const item of list) {

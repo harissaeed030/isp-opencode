@@ -9,14 +9,16 @@ import { dispatchEvent } from './communications.js';
  *  - auto-suspend + suspension_notice after `dunning_suspend_days`
  *  - optionally disconnect active RADIUS sessions for suspended accounts
  */
-export function runDunning({ userId = null, dryRun = false, disconnect = null } = {}) {
+export function runDunning({ userId = null, dryRun = false, disconnect = null, tenantId = null } = {}) {
   const settings = getSettings();
   const reminderDays = Math.max(0, Number(settings.dunning_reminder_days) || 7);
   const suspendDays = Math.max(reminderDays + 1, Number(settings.dunning_suspend_days) || 45);
   const org = settings.org_name || 'ISP Suite';
   const result = { scanned: 0, reminders: 0, suspensions: 0, disconnected: 0, suspendDays, reminderDays, dryRun };
 
-  const invoices = db.prepare("SELECT * FROM invoices WHERE status IN ('unpaid', 'partial')").all();
+  const invoices = tenantId
+    ? db.prepare("SELECT * FROM invoices WHERE status IN ('unpaid', 'partial') AND tenant_id = ?").all(tenantId)
+    : db.prepare("SELECT * FROM invoices WHERE status IN ('unpaid', 'partial')").all();
   for (const inv of invoices) {
     const info = decorateInvoice(inv);
     if (!info.is_overdue) continue;

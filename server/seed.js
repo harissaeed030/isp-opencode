@@ -175,8 +175,15 @@ export function seedDatabase({ force = false } = {}) {
     const count = 1 + Math.floor(rand() * 3);
     for (let s = 0; s < count; s++) {
       const isActive = s === 0 && rand() < 0.55;
-      const startMs = Date.now() - (isActive ? Math.floor(rand() * 36 + 2) : Math.floor(rand() * 60 + 40)) * 3600000;
-      const duration = Math.floor((isActive ? Date.now() - startMs : (2 + rand() * 20) * 3600000) / 1000);
+      const nowMs = Date.now();
+      const monthStart = Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth(), 1);
+      let startMs = nowMs - (isActive ? Math.floor(rand() * 36 + 2) : Math.floor(rand() * 60 + 40)) * 3600000;
+      // Keep demo traffic inside the current billing month so FUP/quota views always have data,
+      // even on the first days of a month when recent sessions would otherwise fall in the prior month.
+      if (startMs < monthStart) {
+        startMs = monthStart + Math.floor(rand() * Math.max(1, nowMs - monthStart));
+      }
+      const duration = Math.floor((isActive ? nowMs - startMs : (2 + rand() * 20) * 3600000) / 1000);
       const input = Math.floor(rand() * 18 * GB);
       const output = Math.floor(rand() * 60 * GB);
       const sid = `RAD-${sub.pppoe_username}-${String(s + 1).padStart(3, '0')}`;

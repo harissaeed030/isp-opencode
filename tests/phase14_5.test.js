@@ -78,7 +78,8 @@ after(async () => {
 
 test('migration v11: schema, default warehouse backfill and idempotency', () => {
   const status = migrationStatus();
-  assert.equal(status.current_version, 11);
+  assert.equal(status.current_version, status.latest_version);
+  assert.ok(status.current_version >= 11);
   assert.ok(status.applied.some((m) => m.name === 'multi_warehouse_inventory'));
   const tables = ['warehouses', 'warehouse_users', 'inventory_categories', 'inventory_stock', 'inventory_serials',
     'inventory_movements', 'stock_transfers', 'stock_transfer_items', 'suppliers', 'purchase_orders',

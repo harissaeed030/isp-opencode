@@ -406,10 +406,14 @@ export function setSetting(key, value) {
               ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, String(value));
 }
 
-export function audit(userId, action, entityType = '', entityId = '', details = {}, ip = '') {
-  db.prepare(`INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
-    userId ?? null, action, entityType, String(entityId ?? ''), JSON.stringify(details ?? {}), ip, now()
+export function audit(userId, action, entityType = '', entityId = '', details = {}, ip = '', tenantId = null) {
+  let tenant = tenantId;
+  if (!tenant && userId) {
+    try { tenant = db.prepare('SELECT tenant_id FROM users WHERE id = ?').get(userId)?.tenant_id || null; } catch { /* ignore */ }
+  }
+  db.prepare(`INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address, tenant_id, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    userId ?? null, action, entityType, String(entityId ?? ''), JSON.stringify(details ?? {}), ip, Number(tenant) || 1, now()
   );
 }
 

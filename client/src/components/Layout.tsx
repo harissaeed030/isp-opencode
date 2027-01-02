@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
-  Activity, BarChart3, Bell, Boxes, CreditCard, FileText, Gauge, LayoutDashboard, LogOut, Megaphone,
-  ArrowRightLeft, BellRing, Building2, Menu, Moon, Network, PackageCheck, Radio, RotateCcw, Settings,
-  ShieldCheck, ShieldAlert, ShoppingCart, Sun, Ticket, Truck, Users, Wifi, Wrench, X, Zap,
+  Activity, ArrowRightLeft, BarChart3, Bell, BellRing, BookOpen, Bot, Boxes, Building2, CreditCard, FileText,
+  Gauge, LayoutDashboard, LogOut, Megaphone, Menu, Moon, Network, PackageCheck, Radio, RotateCcw, Search,
+  Settings, ShieldCheck, ShieldAlert, ShoppingCart, Sun, Ticket, Truck, Users, Wifi, Wrench, X, Zap,
 } from 'lucide-react';
 import type { User } from '../types';
+import { api } from '../api';
 
 const NAV = [
   { section: 'Overview', items: [
@@ -58,6 +59,8 @@ const NAV = [
     { id: 'enterprise-billing', label: 'Enterprise Billing', icon: CreditCard },
     { id: 'security', label: 'Security & 2FA', icon: ShieldCheck },
     { id: 'anomaly', label: 'AI Anomaly Detection', icon: ShieldAlert },
+    { id: 'ai', label: 'AI Agents & Forecasts', icon: Bot },
+    { id: 'kb', label: 'Knowledge Base', icon: BookOpen },
     { id: 'sla', label: 'SLA Management', icon: ShieldCheck },
     { id: 'ops', label: 'Ops & Integrations', icon: Settings },
   ]},
@@ -92,6 +95,8 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   anomaly: { title: 'AI Anomaly Detection', sub: 'Statistical bandwidth anomaly detection and fraud alerts' },
   sla: { title: 'SLA Management', sub: 'Uptime guarantees, breach detection and service credits' },
   ops: { title: 'Ops & Integrations', sub: 'DNS/DHCP, shaping, TR-069, API plans, email-to-ticket, chatbot' },
+  ai: { title: 'AI Intelligence', sub: 'Eight operational agents, forecasting, budgets and audit history' },
+  kb: { title: 'Knowledge Base', sub: 'SOPs, troubleshooting guides and customer-facing help articles' },
   'warehouse-dashboard': { title: 'Inventory Dashboard', sub: 'Multi-warehouse valuation, stock health and activity' },
   warehouses: { title: 'Warehouses', sub: 'Branches, stock locations, managers and staff access' },
   'warehouse-stock': { title: 'Warehouse Stock', sub: 'Live per-warehouse quantities, receiving, issuing and adjustments' },
@@ -111,6 +116,36 @@ export function Layout({ user, route, navigate, onLogout, children }: {
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('isp_theme') === 'dark');
+  const [q, setQ] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [groups, setGroups] = useState<Array<{ type: string; label: string; route: string; items: Array<{ id: number; title: string; subtitle: string; route: string }> }>>([]);
+  const [searchError, setSearchError] = useState('');
+  const searchRef = useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (searchRef.current && !searchRef.current.contains(e.target as Node)) setSearchOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  React.useEffect(() => {
+    const term = q.trim();
+    if (!searchOpen || term.length < 2) { setGroups([]); setSearchError(''); return; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearching(true); setSearchError('');
+      try {
+        const r = await api<any>(`/search?q=${encodeURIComponent(term)}`);
+        if (!cancelled) setGroups(r.groups || []);
+      } catch (e: any) {
+        if (!cancelled) { setGroups([]); setSearchError(e.message || 'Search failed'); }
+      } finally { if (!cancelled) setSearching(false); }
+    }, 220);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [q, searchOpen]);
 
   const toggleTheme = () => {
     const next = !dark;
@@ -164,6 +199,34 @@ export function Layout({ user, route, navigate, onLogout, children }: {
           <div className="topbar-sub">{meta.sub}</div>
         </div>
         <div className="topbar-actions">
+          <div ref={searchRef} style={{ position: 'relative', width: 260 }}>
+            <Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
+            <input
+              aria-label="Global search"
+              style={{ paddingLeft: 32, height: 36 }}
+              placeholder="Search subscribers, invoices, tickets…"
+              value={q}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => { setQ(e.target.value); setSearchOpen(true); }}
+              onKeyDown={(e) => { if (e.key === 'Escape') { setSearchOpen(false); setQ(''); } }}
+            />
+            {searchOpen && q.trim().length >= 2 && <div className="card" style={{
+              position: 'absolute', top: 42, right: 0, width: 380, maxHeight: 440, overflowY: 'auto', zIndex: 60,
+              boxShadow: '0 12px 32px rgba(15,23,42,0.18)', padding: 8,
+            }}>
+              {searching && <div className="cell-sub" style={{ padding: 10 }}>Searching…</div>}
+              {!searching && searchError && <div className="cell-sub" style={{ padding: 10, color: 'var(--danger)' }}>{searchError}</div>}
+              {!searching && !searchError && groups.length === 0 && <div className="cell-sub" style={{ padding: 10 }}>No matches found</div>}
+              {!searching && groups.map((g) => <div key={g.type} style={{ marginBottom: 6 }}>
+                <div className="nav-label" style={{ padding: '6px 8px' }}>{g.label}</div>
+                {g.items.map((it) => <button key={`${g.type}-${it.id}`} onClick={() => { go(it.route); setSearchOpen(false); setQ(''); }}
+                  style={{ display: 'block', width: '100%', textAlign: 'left', border: 0, background: 'transparent', padding: '7px 8px', cursor: 'pointer', borderRadius: 7 }}>
+                  <div className="cell-strong" style={{ fontSize: 13 }}>{it.title}</div>
+                  <div className="cell-sub" style={{ fontSize: 11.5 }}>{it.subtitle}</div>
+                </button>)}
+              </div>)}
+            </div>}
+          </div>
           <button className="btn btn-sm" onClick={() => go('portal')}>Customer Portal →</button>
           <button className="icon-btn" onClick={toggleTheme} title={dark ? 'Light mode' : 'Dark mode'}>
             {dark ? <Sun size={17} /> : <Moon size={17} />}

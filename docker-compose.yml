@@ -1,0 +1,30 @@
+services:
+  isp-suite:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: isp-suite:local
+    restart: unless-stopped
+    ports:
+      - "${ISP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      ISP_DATA_DIR: /app/data
+      # Set a strong, unique secret in your .env file before production use.
+      ISP_TOKEN_SECRET: ${ISP_TOKEN_SECRET:?ISP_TOKEN_SECRET is required}
+      ISP_DB_PATH: /app/data/isp.db
+      TZ: ${TZ:-UTC}
+    volumes:
+      - isp_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 20s
+
+volumes:
+  isp_data:

@@ -76,7 +76,7 @@ subscribersRouter.get('/:id', asyncHandler((req, res) => {
     JOIN inventory_items i ON i.id = a.item_id WHERE a.subscriber_id = ? ORDER BY a.id DESC`).all(id);
   const notifications = db.prepare('SELECT * FROM notifications WHERE subscriber_id = ? ORDER BY id DESC LIMIT 20').all(id);
   const period = currentPeriod();
-  const quota = getQuotaRows({ period, search: sub.account_no }).rows.find((r) => r.id === id) || null;
+  const quota = getQuotaRows({ period, search: sub.account_no, tenantId: req.tenantId }).rows.find((r) => r.id === id) || null;
   const ipAllocation = db.prepare(`SELECT a.*, p.name AS pool_name FROM ip_allocations a
     JOIN ip_pools p ON p.id = a.pool_id WHERE a.subscriber_id = ? AND a.status = 'allocated' LIMIT 1`).get(id) || null;
   res.json({ subscriber: { ...sub, framed_ip: getSubscriberIp(id) }, invoices, payments,
@@ -113,8 +113,8 @@ subscribersRouter.post('/', asyncHandler((req, res) => {
   const v = parseSubscriberBody(req.body);
   const accountNo = strVal(req.body.account_no, 'account_no', { max: 40 })
     || `NS-${String(Date.now()).slice(-6)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
-  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ?').get(v.plan_id)) fail(400, 'Plan not found');
-  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ?').get(v.nas_id)) fail(400, 'NAS device not found');
+  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ? AND tenant_id = ?').get(v.plan_id, req.tenantId)) fail(400, 'Plan not found');
+  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ? AND tenant_id = ?').get(v.nas_id, req.tenantId)) fail(400, 'NAS device not found');
   if (db.prepare('SELECT id FROM subscribers WHERE account_no = ?').get(accountNo)) fail(409, 'Account number already exists');
   if (db.prepare('SELECT id FROM subscribers WHERE pppoe_username = ?').get(v.pppoe_username)) fail(409, 'PPPoE username already exists');
   const ts = now();
@@ -141,8 +141,8 @@ subscribersRouter.put('/:id', asyncHandler((req, res) => {
   const existing = db.prepare(`SELECT * FROM subscribers WHERE id = ? AND ${tenantWhere(req.tenantId)}`).get(id, req.tenantId);
   if (!existing) fail(404, 'Subscriber not found');
   const v = parseSubscriberBody(req.body, existing);
-  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ?').get(v.plan_id)) fail(400, 'Plan not found');
-  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ?').get(v.nas_id)) fail(400, 'NAS device not found');
+  if (v.plan_id && !db.prepare('SELECT id FROM plans WHERE id = ? AND tenant_id = ?').get(v.plan_id, req.tenantId)) fail(400, 'Plan not found');
+  if (v.nas_id && !db.prepare('SELECT id FROM nas_devices WHERE id = ? AND tenant_id = ?').get(v.nas_id, req.tenantId)) fail(400, 'NAS device not found');
   const dup = db.prepare('SELECT id FROM subscribers WHERE pppoe_username = ? AND id != ?').get(v.pppoe_username, id);
   if (dup) fail(409, 'PPPoE username already exists');
   db.prepare(`UPDATE subscribers SET full_name=?, company=?, email=?, phone=?, address=?, city=?, plan_id=?, status=?,

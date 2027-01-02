@@ -156,14 +156,14 @@ portalRouter.post('/tickets', asyncHandler((req, res) => {
   const category = enumVal(req.body.category, ['network', 'billing', 'installation', 'hardware', 'other'], 'category', 'network');
   const number = nextNumber('tickets', 'number', 'TKT');
   const ts = now();
-  const r = db.prepare(`INSERT INTO tickets
-    (number, subscriber_id, title, description, category, priority, status, created_by, due_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'medium', 'open', NULL, NULL, ?, ?)`)
-    .run(number, mySub(req), title, description, category, ts, ts);
-  const id = Number(r.lastInsertRowid);
-  if (description) db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)')
-    .run(id, description, ts);
   const sub = db.prepare('SELECT phone, email, tenant_id FROM subscribers WHERE id = ?').get(mySub(req));
+  const r = db.prepare(`INSERT INTO tickets
+    (tenant_id, number, subscriber_id, title, description, category, priority, status, created_by, due_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'medium', 'open', NULL, NULL, ?, ?)`)
+    .run(sub.tenant_id || 1, number, mySub(req), title, description, category, ts, ts);
+  const id = Number(r.lastInsertRowid);
+  if (description) db.prepare('INSERT INTO ticket_comments (tenant_id, ticket_id, user_id, body, created_at) VALUES (?, ?, NULL, ?, ?)')
+    .run(sub.tenant_id || 1, id, description, ts);
   void dispatchEvent('ticket_created', {
     tenantId: sub.tenant_id || 1, subscriberId: sub.id, phone: sub.phone, email: sub.email,
     ticket: `${number}: ${title}`, status: 'open',
@@ -176,7 +176,8 @@ portalRouter.post('/tickets/:id/comments', asyncHandler((req, res) => {
   const t = db.prepare('SELECT * FROM tickets WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
   if (!t) fail(404, 'Ticket not found');
   const body = strVal(req.body.body, 'body', { max: 5000, required: true });
-  db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)').run(t.id, body, now());
+  db.prepare('INSERT INTO ticket_comments (tenant_id, ticket_id, user_id, body, created_at) VALUES (?, ?, NULL, ?, ?)')
+    .run(t.tenant_id || req.portalSubscriber.tenant_id || 1, t.id, body, now());
   db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), t.id);
   res.status(201).json({ ok: true });
 }));
@@ -186,19 +187,21 @@ portalRouter.get('/notifications', asyncHandler((req, res) => {
 }));
 
 portalRouter.get('/status', asyncHandler((req, res) => {
-  const sub = db.prepare('SELECT nas_id, city FROM subscribers WHERE id = ?').get(mySub(req));
+  const sub = db.prepare('SELECT nas_id, city, tenant_id FROM subscribers WHERE id = ?').get(mySub(req));
   const rows = db.prepare(`SELECT e.*, n.short_name AS nas_short_name FROM network_events e
     LEFT JOIN nas_devices n ON n.id = e.nas_id
-    WHERE e.status IN ('scheduled','active') AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
-    ORDER BY e.starts_at DESC LIMIT 20`).all(sub.nas_id, sub.city || '');
+    WHERE e.tenant_id = ? AND e.status IN ('scheduled','active')
+      AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
+    ORDER BY e.starts_at DESC LIMIT 20`).all(sub.tenant_id || req.portalSubscriber.tenant_id || 1, sub.nas_id, sub.city || '');
   res.json({ data: rows });
 }));
 
 portalRouter.get('/quota', asyncHandler((req, res) => {
   const period = currentPeriod();
-  const row = getQuotaRows({ period }).rows.find((r) => r.id === mySub(req)) || null;
-  const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? ORDER BY id DESC LIMIT 10')
-    .all(mySub(req));
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const row = getQuotaRows({ period, tenantId }).rows.find((r) => r.id === mySub(req)) || null;
+  const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 10')
+    .all(mySub(req), tenantId);
   res.json({ period, quota: row, alerts, throttle_mbps: Number(getSettings().fup_throttle_mbps) || 2 });
 }));
 
@@ -255,4 +258,51 @@ portalRouter.get('/invoices/:id/pdf', asyncHandler((req, res) => {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${inv.number}.pdf"`);
   res.send(buildPdf({ title: `Invoice ${inv.number}`, headers: ['Description', 'Amount'], rows, org }));
+}));
+
+// Knowledge base (tenant-scoped, published articles only)
+portalRouter.get('/kb', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const q = strVal(req.query.q, 'q', { max: 100 }).trim();
+  const params = [tenantId];
+  const terms = q ? q.split(/\s+/).filter(Boolean).slice(0, 6).map((term) => {
+    const like = `%${term}%`;
+    params.push(like, like, like, like);
+    return '(a.title LIKE ? OR a.summary LIKE ? OR a.body LIKE ? OR a.tags LIKE ?)';
+  }) : [];
+  const rows = q
+    ? db.prepare(`SELECT a.id, a.title, a.slug, a.summary, a.tags, a.views, c.name AS category_name
+        FROM kb_articles a LEFT JOIN kb_categories c ON c.id = a.category_id
+        WHERE a.tenant_id = ? AND a.status = 'published'
+          AND ${terms.join(' AND ')}
+        ORDER BY a.views DESC, a.updated_at DESC LIMIT 50`).all(...params)
+    : db.prepare(`SELECT a.id, a.title, a.slug, a.summary, a.tags, a.views, c.name AS category_name
+        FROM kb_articles a LEFT JOIN kb_categories c ON c.id = a.category_id
+        WHERE a.tenant_id = ? AND a.status = 'published'
+        ORDER BY c.sort_order, a.title LIMIT 50`).all(tenantId);
+  res.json({ data: rows });
+}));
+
+portalRouter.get('/kb/:id', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const row = db.prepare(`SELECT a.*, c.name AS category_name FROM kb_articles a
+    LEFT JOIN kb_categories c ON c.id = a.category_id
+    WHERE a.id = ? AND a.tenant_id = ? AND a.status = 'published'`).get(id, tenantId);
+  if (!row) fail(404, 'Article not found');
+  db.prepare('UPDATE kb_articles SET views = views + 1 WHERE id = ?').run(id);
+  res.json({ article: { ...row, views: row.views + 1 } });
+}));
+
+portalRouter.post('/kb/:id/feedback', asyncHandler((req, res) => {
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const id = intVal(req.params.id, 'id', { min: 1, required: true });
+  const exists = db.prepare("SELECT id FROM kb_articles WHERE id = ? AND tenant_id = ? AND status = 'published'").get(id, tenantId);
+  if (!exists) fail(404, 'Article not found');
+  const helpful = req.body?.helpful === true || req.body?.helpful === 1 || req.body?.helpful === 'true';
+  db.prepare(helpful
+    ? 'UPDATE kb_articles SET helpful_count = helpful_count + 1 WHERE id = ?'
+    : 'UPDATE kb_articles SET not_helpful_count = not_helpful_count + 1 WHERE id = ?').run(id);
+  const row = db.prepare('SELECT helpful_count, not_helpful_count FROM kb_articles WHERE id = ?').get(id);
+  res.json({ ok: true, ...row });
 }));

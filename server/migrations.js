@@ -989,6 +989,195 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    version: 12,
+    name: 'tenant_isolation_hardening',
+    up() {
+      // Child tables that previously inherited tenancy only through joins.
+      for (const t of ['invoice_items', 'ticket_comments', 'quota_alerts', 'quota_overrides', 'ip_allocations', 'audit_logs']) {
+        addColumn(t, 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      }
+      db.exec(`
+        UPDATE invoice_items SET tenant_id = COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1)
+          WHERE tenant_id != COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1);
+        UPDATE ticket_comments SET tenant_id = COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1)
+          WHERE tenant_id != COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1);
+        UPDATE quota_alerts SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1);
+        UPDATE quota_overrides SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1);
+        UPDATE ip_allocations SET tenant_id = COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1)
+          WHERE tenant_id != COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1);
+        UPDATE audit_logs SET tenant_id = COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1)
+          WHERE tenant_id != COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1);
+
+        CREATE INDEX IF NOT EXISTS idx_plans_tenant ON plans(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_invoices_tenant_status ON invoices(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_invoice_items_tenant ON invoice_items(tenant_id, invoice_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_tenant_date ON payments(tenant_id, received_at);
+        CREATE INDEX IF NOT EXISTS idx_tickets_tenant_status ON tickets(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_ticket_comments_tenant ON ticket_comments(tenant_id, ticket_id);
+        CREATE INDEX IF NOT EXISTS idx_notifications_tenant_sub ON notifications(tenant_id, subscriber_id);
+        CREATE INDEX IF NOT EXISTS idx_radius_sessions_tenant ON radius_sessions(tenant_id, start_time);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_tenant ON vouchers(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_network_events_tenant ON network_events(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_announcements_tenant ON announcements(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_ip_pools_tenant ON ip_pools(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_ip_allocations_tenant ON ip_allocations(tenant_id, pool_id);
+        CREATE INDEX IF NOT EXISTS idx_quota_alerts_tenant ON quota_alerts(tenant_id, period);
+        CREATE INDEX IF NOT EXISTS idx_quota_overrides_tenant ON quota_overrides(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant ON audit_logs(tenant_id, created_at);
+      `);
+    },
+  },
+  {
+    version: 13,
+    name: 'ai_intelligence_and_knowledge_base',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ai_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          agent TEXT NOT NULL,
+          user_id INTEGER,
+          prompt TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'completed',
+          provider TEXT NOT NULL DEFAULT 'local',
+          model TEXT NOT NULL DEFAULT '',
+          reply TEXT NOT NULL DEFAULT '',
+          steps_json TEXT NOT NULL DEFAULT '[]',
+          tools_used TEXT NOT NULL DEFAULT '[]',
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          degraded INTEGER NOT NULL DEFAULT 0,
+          error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_runs_tenant_created ON ai_runs(tenant_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS ai_tool_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1,
+          run_id INTEGER,
+          tool TEXT NOT NULL,
+          args_json TEXT NOT NULL DEFAULT '{}',
+          ok INTEGER NOT NULL DEFAULT 1,
+          summary TEXT NOT NULL DEFAULT '',
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_tool_log_tenant ON ai_tool_log(tenant_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS ai_usage_daily (
+          tenant_id INTEGER NOT NULL,
+          day TEXT NOT NULL,
+          requests INTEGER NOT NULL DEFAULT 0,
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (tenant_id, day)
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_insights (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          subject_type TEXT NOT NULL DEFAULT '',
+          subject_id TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          body TEXT NOT NULL DEFAULT '',
+          data_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_insights_tenant_kind ON ai_insights(tenant_id, kind, created_at);
+
+        CREATE TABLE IF NOT EXISTS kb_categories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS kb_articles (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          category_id INTEGER REFERENCES kb_categories(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          tags TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'published',
+          views INTEGER NOT NULL DEFAULT 0,
+          helpful_count INTEGER NOT NULL DEFAULT 0,
+          not_helpful_count INTEGER NOT NULL DEFAULT 0,
+          author_id INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, slug)
+        );
+        CREATE INDEX IF NOT EXISTS idx_kb_articles_tenant_status ON kb_articles(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_kb_articles_category ON kb_articles(category_id);
+      `);
+      const perm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+      for (const role of ['billing', 'support', 'technician']) {
+        perm.run(role, 'ai.use');
+        perm.run(role, 'kb.read');
+      }
+      for (const role of ['billing', 'support']) perm.run(role, 'kb.write');
+      perm.run('technician', 'kb.read');
+    },
+  },
+  {
+    version: 14,
+    name: 'asset_assignments_tenant_id',
+    up() {
+      addColumn('asset_assignments', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      db.exec(`
+        UPDATE asset_assignments
+          SET tenant_id = COALESCE((SELECT i.tenant_id FROM inventory_items i WHERE i.id = asset_assignments.item_id), 1)
+          WHERE tenant_id != COALESCE((SELECT i.tenant_id FROM inventory_items i WHERE i.id = asset_assignments.item_id), 1);
+        CREATE INDEX IF NOT EXISTS idx_asset_assignments_tenant ON asset_assignments(tenant_id, status);
+      `);
+    },
+  },
+  {
+    version: 15,
+    name: 'kb_demo_content',
+    up() {
+      const ts = now();
+      const cat = db.prepare('INSERT OR IGNORE INTO kb_categories (tenant_id, name, description, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
+      cat.run(1, 'Getting Started', 'Account setup, portal access and connection basics', 1, ts);
+      cat.run(1, 'Troubleshooting', 'Diagnose common connectivity and equipment problems', 2, ts);
+      cat.run(1, 'Billing & Payments', 'Invoices, payment methods and billing cycle questions', 3, ts);
+      const catId = (name) => db.prepare('SELECT id FROM kb_categories WHERE tenant_id = 1 AND name = ?').get(name)?.id || null;
+      const art = db.prepare(`INSERT OR IGNORE INTO kb_articles
+        (tenant_id, category_id, title, slug, summary, body, tags, status, author_id, created_at, updated_at)
+        VALUES (1, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?)`);
+      art.run(catId('Getting Started'), 'How to sign in to the customer portal',
+        'portal-sign-in',
+        'Use your account number or PPPoE username and password to access invoices and tickets.',
+        'Open the Customer Portal from the login screen. Enter your account number (or PPPoE username) and your portal password. If you have forgotten your password, contact support with your account number for a secure reset. From the portal you can view invoices, pay online (when enabled), check data usage, and open support tickets.',
+        'portal,login,account,password', ts, ts);
+      art.run(catId('Troubleshooting'), 'Internet connection is down: first checks',
+        'internet-down-first-checks',
+        'Power-cycle your router, check the fiber/ONT lights, and look for area outages before calling support.',
+        '1. Check the power and PON/LOS lights on your ONT/router. A red LOS light usually means the fiber signal is missing. 2. Power-cycle the ONT and router for 30 seconds. 3. Check the public status page or portal for active outages in your area. 4. Verify your PPPoE username is configured on the router. 5. If the problem persists, open a support ticket with the LED status and your account number.',
+        'internet,outage,ont,router,pppoe,los', ts, ts);
+      art.run(catId('Billing & Payments'), 'Understanding your invoice and due date',
+        'understanding-invoice-due-date',
+        'Invoices include your monthly plan, discounts, tax, and payments received. Pay before the due date to avoid suspension.',
+        'Each billing cycle generates an invoice on your billing day showing the plan charge, any extra items, discount, tax and total. Payments recorded against the invoice reduce the balance due. Invoices past their due date may be followed by automated dunning reminders and eventual service suspension. Open the invoice in the customer portal or request a PDF copy from support.',
+        'invoice,billing,due date,payment,tax', ts, ts);
+    },
+  },
 ];
 
   function runMigrations() {
