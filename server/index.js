@@ -39,6 +39,10 @@ import { financeRouter } from './routes/finance.js';
 import { saasRouter } from './routes/saas.js';
 import { communicationsRouter } from './routes/communications.js';
 import { opsRouter } from './routes/ops.js';
+import { warehouseRouter } from './routes/warehouse.js';
+import { warehouseStockRouter } from './routes/warehouse-stock.js';
+import { warehouseTransfersRouter } from './routes/warehouse-transfers.js';
+import { warehouseProcurementRouter } from './routes/warehouse-procurement.js';
 import { startMonitorLoop, stopMonitorLoop } from './services/monitoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,6 +83,10 @@ export function createApp(radiusEvents = []) {
   app.use('/api/reports', reportsRouter);
   app.use('/api', settingsRouter);
   app.use('/api/inventory', inventoryRouter);
+  app.use('/api/warehouse', warehouseRouter);
+  app.use('/api/warehouse', warehouseStockRouter);
+  app.use('/api/warehouse', warehouseTransfersRouter);
+  app.use('/api/warehouse', warehouseProcurementRouter);
   app.use('/api', dunningRouter);
   app.use('/api/vouchers', vouchersRouter);
   app.use('/api/quotas', quotasRouter);
