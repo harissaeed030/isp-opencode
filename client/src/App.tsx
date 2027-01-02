@@ -29,6 +29,8 @@ import Security from './pages/Security';
 import Anomaly from './pages/Anomaly';
 import SLA from './pages/SLA';
 import Ops from './pages/Ops';
+import AI from './pages/AI';
+import KnowledgeBase from './pages/KnowledgeBase';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -105,6 +107,8 @@ export default function App() {
       case 'anomaly': return <Anomaly />;
       case 'sla': return <SLA />;
     case 'ops': return <Ops />;
+      case 'ai': return <AI />;
+      case 'kb': return <KnowledgeBase />;
       case 'settings': return <Settings user={user} />;
       default: return <Dashboard navigate={navigate} />;
     }
