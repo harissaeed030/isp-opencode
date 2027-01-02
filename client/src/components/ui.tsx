@@ -9,6 +9,13 @@ const STATUS_TONE: Record<string, Tone> = {
   suspended: 'danger', overdue: 'danger', failed: 'danger', urgent: 'danger', offline: 'danger',
   expired: 'neutral', void: 'neutral', stopped: 'neutral', low: 'neutral',
   in_progress: 'info', open: 'info', draft: 'neutral', high: 'warning', medium: 'info',
+  // Phase 14.5 inventory & procurement statuses
+  approved: 'info', received: 'success', in_transit: 'info', partially_received: 'warning',
+  partially_dispatched: 'warning', assigned: 'success', returned: 'neutral', cancelled: 'danger',
+  acknowledged: 'warning', completed: 'success', issued: 'info', in_transfer: 'info',
+  available: 'success', damaged: 'danger', defective: 'danger', lost: 'danger', in_transit_serial: 'info',
+  in_stock: 'success', out_of_stock: 'danger', low_stock: 'warning', ok: 'success',
+  critical: 'danger', info: 'info', warning: 'warning', replaced: 'neutral',
 };
 
 export function Badge({ value, label }: { value: string; label?: string }) {

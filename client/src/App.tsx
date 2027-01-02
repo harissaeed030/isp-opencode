@@ -29,6 +29,18 @@ import Security from './pages/Security';
 import Anomaly from './pages/Anomaly';
 import SLA from './pages/SLA';
 import Ops from './pages/Ops';
+import WarehouseDashboard from './pages/warehouse/WarehouseDashboard';
+import Warehouses from './pages/warehouse/Warehouses';
+import WarehouseStock from './pages/warehouse/WarehouseStock';
+import WarehouseItems from './pages/warehouse/WarehouseItems';
+import StockTransfers from './pages/warehouse/StockTransfers';
+import Suppliers from './pages/warehouse/Suppliers';
+import PurchaseOrders from './pages/warehouse/PurchaseOrders';
+import GoodsReceived from './pages/warehouse/GoodsReceived';
+import SupplierPayments from './pages/warehouse/SupplierPayments';
+import PurchaseReturns from './pages/warehouse/PurchaseReturns';
+import EquipmentAssignments from './pages/warehouse/EquipmentAssignments';
+import InventoryAlerts from './pages/warehouse/InventoryAlerts';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
