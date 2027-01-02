@@ -148,9 +148,9 @@ mobileRouter.post('/tickets', asyncHandler((req, res) => {
 
   const number = `TKT-${String(Date.now()).slice(-8)}`;
   const r = db.prepare(`INSERT INTO tickets
-    (number, subscriber_id, title, description, category, priority, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)`)
-    .run(number, sub.id, title, description, category, priority, now(), now());
+    (tenant_id, number, subscriber_id, title, description, category, priority, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`)
+    .run(sub.tenant_id || req.tenantId || 1, number, sub.id, title, description, category, priority, now(), now());
 
   audit(null, 'mobile.ticket_create', 'ticket', Number(r.lastInsertRowid), { subscriber_id: sub.id, title }, '');
   res.status(201).json({ ok: true, ticket_id: Number(r.lastInsertRowid), number });

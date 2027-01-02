@@ -156,14 +156,14 @@ portalRouter.post('/tickets', asyncHandler((req, res) => {
   const category = enumVal(req.body.category, ['network', 'billing', 'installation', 'hardware', 'other'], 'category', 'network');
   const number = nextNumber('tickets', 'number', 'TKT');
   const ts = now();
-  const r = db.prepare(`INSERT INTO tickets
-    (number, subscriber_id, title, description, category, priority, status, created_by, due_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'medium', 'open', NULL, NULL, ?, ?)`)
-    .run(number, mySub(req), title, description, category, ts, ts);
-  const id = Number(r.lastInsertRowid);
-  if (description) db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)')
-    .run(id, description, ts);
   const sub = db.prepare('SELECT phone, email, tenant_id FROM subscribers WHERE id = ?').get(mySub(req));
+  const r = db.prepare(`INSERT INTO tickets
+    (tenant_id, number, subscriber_id, title, description, category, priority, status, created_by, due_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'medium', 'open', NULL, NULL, ?, ?)`)
+    .run(sub.tenant_id || 1, number, mySub(req), title, description, category, ts, ts);
+  const id = Number(r.lastInsertRowid);
+  if (description) db.prepare('INSERT INTO ticket_comments (tenant_id, ticket_id, user_id, body, created_at) VALUES (?, ?, NULL, ?, ?)')
+    .run(sub.tenant_id || 1, id, description, ts);
   void dispatchEvent('ticket_created', {
     tenantId: sub.tenant_id || 1, subscriberId: sub.id, phone: sub.phone, email: sub.email,
     ticket: `${number}: ${title}`, status: 'open',
@@ -176,7 +176,8 @@ portalRouter.post('/tickets/:id/comments', asyncHandler((req, res) => {
   const t = db.prepare('SELECT * FROM tickets WHERE id = ? AND subscriber_id = ?').get(intVal(req.params.id, 'id', { min: 1 }), mySub(req));
   if (!t) fail(404, 'Ticket not found');
   const body = strVal(req.body.body, 'body', { max: 5000, required: true });
-  db.prepare('INSERT INTO ticket_comments (ticket_id, user_id, body, created_at) VALUES (?, NULL, ?, ?)').run(t.id, body, now());
+  db.prepare('INSERT INTO ticket_comments (tenant_id, ticket_id, user_id, body, created_at) VALUES (?, ?, NULL, ?, ?)')
+    .run(t.tenant_id || req.portalSubscriber.tenant_id || 1, t.id, body, now());
   db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), t.id);
   res.status(201).json({ ok: true });
 }));
@@ -186,19 +187,21 @@ portalRouter.get('/notifications', asyncHandler((req, res) => {
 }));
 
 portalRouter.get('/status', asyncHandler((req, res) => {
-  const sub = db.prepare('SELECT nas_id, city FROM subscribers WHERE id = ?').get(mySub(req));
+  const sub = db.prepare('SELECT nas_id, city, tenant_id FROM subscribers WHERE id = ?').get(mySub(req));
   const rows = db.prepare(`SELECT e.*, n.short_name AS nas_short_name FROM network_events e
     LEFT JOIN nas_devices n ON n.id = e.nas_id
-    WHERE e.status IN ('scheduled','active') AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
-    ORDER BY e.starts_at DESC LIMIT 20`).all(sub.nas_id, sub.city || '');
+    WHERE e.tenant_id = ? AND e.status IN ('scheduled','active')
+      AND (e.nas_id IS NULL OR e.nas_id = ? OR LOWER(e.affected_area) = LOWER(?))
+    ORDER BY e.starts_at DESC LIMIT 20`).all(sub.tenant_id || req.portalSubscriber.tenant_id || 1, sub.nas_id, sub.city || '');
   res.json({ data: rows });
 }));
 
 portalRouter.get('/quota', asyncHandler((req, res) => {
   const period = currentPeriod();
-  const row = getQuotaRows({ period }).rows.find((r) => r.id === mySub(req)) || null;
-  const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? ORDER BY id DESC LIMIT 10')
-    .all(mySub(req));
+  const tenantId = req.portalSubscriber.tenant_id || 1;
+  const row = getQuotaRows({ period, tenantId }).rows.find((r) => r.id === mySub(req)) || null;
+  const alerts = db.prepare('SELECT kind, used_gb, cap_gb, created_at FROM quota_alerts WHERE subscriber_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 10')
+    .all(mySub(req), tenantId);
   res.json({ period, quota: row, alerts, throttle_mbps: Number(getSettings().fup_throttle_mbps) || 2 });
 }));
 

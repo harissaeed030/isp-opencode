@@ -58,6 +58,9 @@ export function decorateInvoice(inv) {
 export function createInvoiceForSubscriber(subscriberId, periodStart, periodEnd, opts = {}) {
   const sub = db.prepare('SELECT * FROM subscribers WHERE id = ?').get(subscriberId);
   if (!sub) fail(404, 'Subscriber not found');
+  if (opts.tenantId !== undefined && opts.tenantId !== null && Number(sub.tenant_id) !== Number(opts.tenantId)) {
+    fail(404, 'Subscriber not found');
+  }
   const plan = sub.plan_id ? db.prepare('SELECT * FROM plans WHERE id = ?').get(sub.plan_id) : null;
   const prefix = getSettings().invoice_prefix || 'INV';
   const dueDays = Number(getSettings().billing_due_days) || 14;
@@ -68,28 +71,29 @@ export function createInvoiceForSubscriber(subscriberId, periodStart, periodEnd,
   const unitPrice = opts.unit_price_cents !== undefined ? opts.unit_price_cents : (plan ? plan.price_cents : 0);
   const quantity = opts.quantity ?? 1;
   const ts = now();
+  const tenantId = Number(sub.tenant_id) || Number(opts.tenantId) || 1;
 
   const currency = opts.currency || sub.billing_currency || getSettings().currency || 'USD';
   const taxRate = opts.tax_rate !== undefined ? Number(opts.tax_rate) : (Number(getSettings().tax_rate) || 0);
   const discountCents = Math.max(0, Math.round(Number(opts.discount_cents) || 0));
   const result = db.prepare(`INSERT INTO invoices
-    (number, subscriber_id, period_start, period_end, issue_date, due_date, notes, currency,
+    (tenant_id, number, subscriber_id, period_start, period_end, issue_date, due_date, notes, currency,
      tax_rate_snapshot, discount_cents, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(number, subscriberId, periodStart, periodEnd, issueDate, dueDate, opts.notes || '',
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(tenantId, number, subscriberId, periodStart, periodEnd, issueDate, dueDate, opts.notes || '',
       currency, taxRate, discountCents, ts, ts);
   const invoiceId = Number(result.lastInsertRowid);
 
-  db.prepare(`INSERT INTO invoice_items (invoice_id, description, quantity, unit_price_cents, amount_cents)
-              VALUES (?, ?, ?, ?, ?)`)
-    .run(invoiceId, description, quantity, unitPrice, Math.round(unitPrice * quantity));
+  db.prepare(`INSERT INTO invoice_items (tenant_id, invoice_id, description, quantity, unit_price_cents, amount_cents)
+              VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(tenantId, invoiceId, description, quantity, unitPrice, Math.round(unitPrice * quantity));
 
   if (Array.isArray(opts.extraItems)) {
     for (const item of opts.extraItems) {
       const q = Number(item.quantity) || 1;
       const p = Math.round((Number(item.unit_price) || 0) * 100);
-      db.prepare(`INSERT INTO invoice_items (invoice_id, description, quantity, unit_price_cents, amount_cents)
-                  VALUES (?, ?, ?, ?, ?)`).run(invoiceId, String(item.description || 'Additional charge'), q, p, Math.round(q * p));
+      db.prepare(`INSERT INTO invoice_items (tenant_id, invoice_id, description, quantity, unit_price_cents, amount_cents)
+                  VALUES (?, ?, ?, ?, ?, ?)`).run(tenantId, invoiceId, String(item.description || 'Additional charge'), q, p, Math.round(q * p));
     }
   }
   recomputeInvoice(invoiceId);
@@ -97,13 +101,15 @@ export function createInvoiceForSubscriber(subscriberId, periodStart, periodEnd,
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
 }
 
-export function runBillingCycle({ period = monthBounds().label, subscriberIds = null, userId = null } = {}) {
+export function runBillingCycle({ period = monthBounds().label, subscriberIds = null, userId = null, tenantId = null } = {}) {
   const [year, mon] = period.split('-').map(Number);
   if (!year || !mon || mon < 1 || mon > 12) fail(400, 'period must be YYYY-MM');
   const start = new Date(Date.UTC(year, mon - 1, 1)).toISOString().slice(0, 10);
   const end = new Date(Date.UTC(year, mon, 0)).toISOString().slice(0, 10);
 
-  let subs = db.prepare("SELECT * FROM subscribers WHERE status = 'active'").all();
+  let subs = tenantId
+    ? db.prepare("SELECT * FROM subscribers WHERE status = 'active' AND tenant_id = ?").all(tenantId)
+    : db.prepare("SELECT * FROM subscribers WHERE status = 'active'").all();
   if (Array.isArray(subscriberIds) && subscriberIds.length) {
     const set = new Set(subscriberIds.map(Number));
     subs = subs.filter((s) => set.has(s.id));
@@ -125,10 +131,13 @@ export function runBillingCycle({ period = monthBounds().label, subscriberIds = 
   return { period, created: created.length, skipped: skipped.length, invoiceIds: created };
 }
 
-export function recordPayment({ subscriberId, invoiceId = null, amountCents, method = 'cash', referenceNo = '', receivedAt = null, notes = '', userId = null }) {
+export function recordPayment({ subscriberId, invoiceId = null, amountCents, method = 'cash', referenceNo = '', receivedAt = null, notes = '', userId = null, tenantId = null }) {
   if (amountCents <= 0) fail(400, 'Payment amount must be greater than zero');
-  const sub = db.prepare('SELECT id FROM subscribers WHERE id = ?').get(subscriberId);
+  const sub = tenantId
+    ? db.prepare('SELECT id, tenant_id FROM subscribers WHERE id = ? AND tenant_id = ?').get(subscriberId, tenantId)
+    : db.prepare('SELECT id, tenant_id FROM subscribers WHERE id = ?').get(subscriberId);
   if (!sub) fail(404, 'Subscriber not found');
+  const effectiveTenant = Number(sub.tenant_id) || Number(tenantId) || 1;
 
   let targetInvoiceId = invoiceId ? Number(invoiceId) : null;
   if (targetInvoiceId) {
@@ -145,9 +154,9 @@ export function recordPayment({ subscriberId, invoiceId = null, amountCents, met
   const reference = nextNumber('payments', 'reference', `${prefix}-${new Date().getUTCFullYear()}`);
   const ts = now();
   const res = db.prepare(`INSERT INTO payments
-    (reference, invoice_id, subscriber_id, amount_cents, method, reference_no, received_at, recorded_by, notes, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(reference, targetInvoiceId, subscriberId, amountCents, method, referenceNo || '',
+    (tenant_id, reference, invoice_id, subscriber_id, amount_cents, method, reference_no, received_at, recorded_by, notes, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(effectiveTenant, reference, targetInvoiceId, subscriberId, amountCents, method, referenceNo || '',
       receivedAt || ts.slice(0, 10), userId || null, notes || '', ts);
 
   if (targetInvoiceId) recomputeInvoice(targetInvoiceId);

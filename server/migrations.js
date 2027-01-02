@@ -620,6 +620,47 @@ const MIGRATIONS = [
       ins.run(4,1,'ticket','ticket|complaint|issue','Aapki complaint register karne ke liye apna account number aur masla likhein.',1,ts);
     },
   },
+  {
+    version: 12,
+    name: 'tenant_isolation_hardening',
+    up() {
+      // Child tables that previously inherited tenancy only through joins.
+      for (const t of ['invoice_items', 'ticket_comments', 'quota_alerts', 'quota_overrides', 'ip_allocations', 'audit_logs']) {
+        addColumn(t, 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      }
+      db.exec(`
+        UPDATE invoice_items SET tenant_id = COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1)
+          WHERE tenant_id != COALESCE((SELECT i.tenant_id FROM invoices i WHERE i.id = invoice_items.invoice_id), 1);
+        UPDATE ticket_comments SET tenant_id = COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1)
+          WHERE tenant_id != COALESCE((SELECT t.tenant_id FROM tickets t WHERE t.id = ticket_comments.ticket_id), 1);
+        UPDATE quota_alerts SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_alerts.subscriber_id), 1);
+        UPDATE quota_overrides SET tenant_id = COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1)
+          WHERE tenant_id != COALESCE((SELECT s.tenant_id FROM subscribers s WHERE s.id = quota_overrides.subscriber_id), 1);
+        UPDATE ip_allocations SET tenant_id = COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1)
+          WHERE tenant_id != COALESCE((SELECT p.tenant_id FROM ip_pools p WHERE p.id = ip_allocations.pool_id), 1);
+        UPDATE audit_logs SET tenant_id = COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1)
+          WHERE tenant_id != COALESCE((SELECT u.tenant_id FROM users u WHERE u.id = audit_logs.user_id), 1);
+
+        CREATE INDEX IF NOT EXISTS idx_plans_tenant ON plans(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_invoices_tenant_status ON invoices(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_invoice_items_tenant ON invoice_items(tenant_id, invoice_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_tenant_date ON payments(tenant_id, received_at);
+        CREATE INDEX IF NOT EXISTS idx_tickets_tenant_status ON tickets(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_ticket_comments_tenant ON ticket_comments(tenant_id, ticket_id);
+        CREATE INDEX IF NOT EXISTS idx_notifications_tenant_sub ON notifications(tenant_id, subscriber_id);
+        CREATE INDEX IF NOT EXISTS idx_radius_sessions_tenant ON radius_sessions(tenant_id, start_time);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_tenant ON vouchers(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_network_events_tenant ON network_events(tenant_id, status);
+        CREATE INDEX IF NOT EXISTS idx_announcements_tenant ON announcements(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_ip_pools_tenant ON ip_pools(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_ip_allocations_tenant ON ip_allocations(tenant_id, pool_id);
+        CREATE INDEX IF NOT EXISTS idx_quota_alerts_tenant ON quota_alerts(tenant_id, period);
+        CREATE INDEX IF NOT EXISTS idx_quota_overrides_tenant ON quota_overrides(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant ON audit_logs(tenant_id, created_at);
+      `);
+    },
+  },
 ];
 
   function runMigrations() {
