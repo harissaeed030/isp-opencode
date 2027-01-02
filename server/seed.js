@@ -29,6 +29,9 @@ export function seedDatabase({ force = false } = {}) {
   const wipe = () => {
     for (const t of ['audit_logs', 'notifications', 'announcements', 'ip_allocations', 'ip_pools',
       'quota_overrides', 'quota_alerts', 'network_events', 'asset_assignments', 'inventory_items',
+      'purchase_return_items', 'purchase_returns', 'grn_items', 'goods_received_notes', 'supplier_payments',
+      'purchase_order_items', 'purchase_orders', 'suppliers', 'stock_transfer_items', 'stock_transfers',
+      'inventory_alerts', 'inventory_movements', 'inventory_serials', 'inventory_stock',
       'vouchers', 'ticket_comments', 'tickets', 'payments', 'invoice_items', 'invoices',
       'radius_sessions', 'subscribers', 'nas_devices', 'plans', 'users']) {
       db.prepare(`DELETE FROM ${t}`).run();
@@ -228,15 +231,28 @@ export function seedDatabase({ force = false } = {}) {
   const insertItem = db.prepare(`INSERT INTO inventory_items
     (sku, name, category, manufacturer, model, unit_price_cents, stock_qty, min_stock, location, notes, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`);
-  const itemIds = items.map(([sku, name, cat, mfr, model, price, qty, min, loc]) =>
-    Number(insertItem.run(sku, name, cat, mfr, model, price, qty, min, loc, isoDaysAgo(180), isoDaysAgo(rand() * 10)).lastInsertRowid)
-  );
+  const seedWh = db.prepare('SELECT id FROM warehouses WHERE tenant_id = 1 ORDER BY is_default DESC, id LIMIT 1').get();
+  const seedWarehouseId = seedWh?.id || Number(db.prepare(`INSERT INTO warehouses (tenant_id, code, name, type, is_default, active, created_at, updated_at)
+    VALUES (1, 'MAIN', 'Main Warehouse', 'main', 1, 1, ?, ?)`).run(now(), now()).lastInsertRowid);
+  const insertStock = db.prepare(`INSERT OR IGNORE INTO inventory_stock
+    (tenant_id, warehouse_id, item_id, quantity, avg_cost_cents, updated_at) VALUES (1, ?, ?, ?, ?, ?)`);
+  const linkItemWh = db.prepare('UPDATE inventory_items SET default_warehouse_id = ?, cost_cents = ? WHERE id = ?');
+  const itemIds = items.map(([sku, name, cat, mfr, model, price, qty, min, loc]) => {
+    const id = Number(insertItem.run(sku, name, cat, mfr, model, price, qty, min, loc, isoDaysAgo(180), isoDaysAgo(rand() * 10)).lastInsertRowid);
+    linkItemWh.run(seedWarehouseId, price, id);
+    insertStock.run(seedWarehouseId, id, qty, price, now());
+    return id;
+  });
   const insertAsset = db.prepare(`INSERT INTO asset_assignments
-    (item_id, subscriber_id, serial_number, status, assigned_at, returned_at, notes) VALUES (?, ?, ?, ?, ?, ?, '')`);
+    (tenant_id, item_id, subscriber_id, warehouse_id, serial_number, status, assigned_at, returned_at, notes) VALUES (1, ?, ?, ?, ?, ?, ?, ?, '')`);
+  const insertSeedSerial = db.prepare(`INSERT OR IGNORE INTO inventory_serials
+    (tenant_id, item_id, warehouse_id, serial_number, status, assignment_id, created_at, updated_at) VALUES (1, ?, ?, ?, 'assigned', ?, ?, ?)`);
   for (let i = 0; i < 14; i++) {
     const itemId = itemIds[i % 4];
     const serial = `SN-${String(100000 + i * 733)}-${pick(['A', 'B', 'C'])}`;
-    insertAsset.run(itemId, subIds[i], serial, 'assigned', isoDaysAgo(Math.floor(rand() * 120) + 2), null);
+    const assignedAt = isoDaysAgo(Math.floor(rand() * 120) + 2);
+    const aid = Number(insertAsset.run(itemId, subIds[i], seedWarehouseId, serial, 'assigned', assignedAt, null).lastInsertRowid);
+    insertSeedSerial.run(itemId, seedWarehouseId, serial, aid, assignedAt, now());
   }
 
   // Network maintenance & incidents
