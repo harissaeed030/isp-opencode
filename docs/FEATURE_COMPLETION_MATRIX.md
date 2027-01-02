@@ -1,10 +1,9 @@
 # Feature Completion Matrix
 
-Branch: `feature/autonomous-phase-15` (based on `main` `4ec2cfd`). Last verified: 2026-01-02.
+Branch: `feature/autonomous-phase-15` (merged with `main` `2698de6`). Last verified: 2026-01-02.
 
 Legend: **Done** = implemented + automated test coverage; **Partial/External** = code present,
-requires external credentials/devices for live use; **Pending merge** = on another open PR;
-**Deferred** = not implemented.
+requires external credentials/devices for live use; **Deferred** = not implemented.
 
 | Module | Feature | Status | Notes / Tests |
 | --- | --- | --- | --- |
@@ -23,7 +22,7 @@ requires external credentials/devices for live use; **Pending merge** = on anoth
 | Portal | Customer login, invoices, payments, usage, tickets, notices, **Help Center (KB)** | Done | `client/src/pages/Portal.tsx`, `tests/kb.test.js`, `tenant_isolation.test.js` |
 | Mobile API | Profile, usage, invoices/PDF, payments, tickets | Done | `server/routes/mobile.js`, `tests/enterprise.test.js` |
 | Inventory | CPE stock catalog, assignments/returns, low-stock, CSV | Done | `server/routes/inventory.js` |
-| Multi-warehouse inventory | Warehouses, per-warehouse stock, movements ledger, serial registry, transfers, UI | Pending merge | Open PR #2 (`feature/phase-14.5-multi-warehouse-inventory`); 10/10 tests on that branch |
+| Multi-warehouse inventory | Warehouses, per-warehouse stock, movements ledger, serial registry, transfers, procurement, suppliers, assignments, UI | Done | Merged via PR #2 (`2698de6`); `tests/phase14_5.test.js` (10 tests); 12 `warehouse/*` pages wired in `App.tsx` |
 | Vouchers | Hotspot voucher generation/revoke/export | Done | `server/routes/vouchers.js` |
 | FUP / Quotas | Period usage, alerts, overrides, evaluation, throttling | Done | `server/services/quotas.js`; seeded sessions clamped to current month so test is date-robust |
 | IPAM | Pools, allocations, release, export | Done | `server/services/ipam.js` |
@@ -46,5 +45,5 @@ requires external credentials/devices for live use; **Pending merge** = on anoth
 | Observability | Structured JSON logging, `X-Request-Id`, recursive secret redaction | Done | `server/lib/logger.js`, `tests/production.test.js` |
 | DevOps | Dockerfile (non-root), docker-compose, `.dockerignore`, GitHub Actions CI, deployment/runbook docs | Done | Build/image not executed here (no Docker daemon verification claimed) |
 | Backups | Secret-safe settings, tenant-scoped backup export, super-admin restore/reset | Done | `tests/tenant_isolation.test.js` |
-| Migrations | Idempotent versioned migrations v1–v15 | Done | `tests/kb.test.js`, `tests/ai.test.js` verify v13+; migration smoke in CI |
-| UI/UX | Sidebar navigation, AI/KB pages, theme toggle, toast/modal primitives, portal Help tab | Done | Client `tsc --noEmit` + `pnpm build` |
+| Migrations | Idempotent versioned migrations v1–v15 | Done | `tests/phase14_5.test.js` v11, `tests/tenant_isolation.test.js` v12, `tests/kb.test.js`/`tests/ai.test.js` v13+; migration smoke in CI |
+| UI/UX | Sidebar navigation (including Warehouse section), AI/KB/warehouse pages, theme toggle, toast/modal primitives, portal Help tab | Done | Client `tsc --noEmit` + `pnpm build` |

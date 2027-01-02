@@ -1,6 +1,6 @@
 # Master Implementation Roadmap
 
-Last updated: 2026-01-02 (branch `feature/autonomous-phase-15`, based on `main` `4ec2cfd`).
+Last updated: 2026-01-02 (branch `feature/autonomous-phase-15`, merged with `main` `2698de6`).
 
 This roadmap records the platform's feature phases, what is implemented and verified on this branch,
 and what remains intentionally out of scope or blocked on external systems/approvals.
@@ -10,7 +10,6 @@ and what remains intentionally out of scope or blocked on external systems/appro
 - **Done** — implemented, covered by automated tests/build verification on this branch.
 - **External** — code and safe fallbacks exist, but live integration requires customer credentials,
   vendor accounts, or external infrastructure. Never claimed as live-tested.
-- **Pending merge** — implemented and verified on another open PR, not part of this branch yet.
 - **Deferred** — documented gap; not implemented.
 
 ## Phase Summary
@@ -25,7 +24,7 @@ and what remains intentionally out of scope or blocked on external systems/appro
 | 6 | MikroTik, OLT/ONU, monitoring, SNMP, webhooks | Done (external adapters) | `server/services/mikrotik.js`, `olt/*`, `monitoring.js`; tests |
 | 7 | Enterprise billing/finance, gateways, communications, SaaS multi-tenancy | Done (external adapters) | `server/services/finance.js`, `payments/*`, `communications.js`, `saas.js`; `tests/enterprise.test.js` |
 | 8 | Security hardening, 2FA, sessions, audit, anomaly detection, SLA | Done | `server/services/security.js`, `anomaly.js`, `sla.js`; `tests/enterprise.test.js` |
-| 14.5 | Multi-warehouse inventory, stock ledger, serial registry, warehouse UI | Pending merge (PR #2) | Implemented on `feature/phase-14.5-multi-warehouse-inventory`, 10/10 tests there; not present on this branch |
+| 14.5 | Multi-warehouse inventory, stock ledger, serial registry, warehouse UI | Done (merged via PR #2 into `main` `2698de6`) | `server/services/warehouse.js`, `/api/warehouse/*`, 12 warehouse UI pages, `tests/phase14_5.test.js` (10 tests) |
 | 15a | Tenant isolation hardening across legacy APIs/services; migration v12 | Done | Commit `f0f532c`, `tests/tenant_isolation.test.js` (9 tests) |
 | 15b | Production readiness: structured logging, health probes, Docker, CI, runbooks | Done | `server/lib/logger.js`, `/api/health/live`, `/api/health/ready`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `tests/production.test.js` |
 | 15c | AI intelligence: provider abstraction, budgets, safe tools, 8 agents, forecasts | Done | `server/services/ai/*`, `server/routes/ai.js`, `tests/ai.test.js` (9 tests), AI UI page |
@@ -78,13 +77,13 @@ and what remains intentionally out of scope or blocked on external systems/appro
   marks the device provisioned; it does **not** push configuration to an ACS.
 - **Browser visual QA**: no headless browser/Chromium is available in this environment, so UI
   changes were verified by TypeScript typecheck and production build, not screenshots.
-- **Multi-warehouse inventory**: complete and verified on open PR #2; intentionally left unmerged
-  per instructions. This branch does not duplicate it.
+- **Multi-warehouse inventory**: merged into `main` via PR #2 (`2698de6`) and integrated into this
+  branch; 10/10 Phase 14.5 tests and full suite 82/82 pass.
 - **Cross-tenant global unique keys**: `plans.code`, subscriber `account_no` and usernames remain
   globally unique by schema design; conflicts return clear 409 responses rather than being silently
   allowed. Per-tenant uniqueness would require a future table rebuild migration.
 - **Date-sensitive FUP test (resolved)**: seeded RADIUS sessions are now clamped to the current
   billing month in `server/seed.js`, so quota evaluation has current-period usage and the FUP test
-  passes on any calendar date (full suite 72/72).
+  passes on any calendar date (full suite 82/82 after merge).
 - **Demo credentials** must be changed/removed before real production exposure; no secret rotation
   or deployment was performed.

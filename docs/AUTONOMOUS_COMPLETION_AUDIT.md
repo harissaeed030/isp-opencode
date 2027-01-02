@@ -1,7 +1,7 @@
 # Autonomous Completion Audit
 
 Date: 2026-01-02
-Branch: `feature/autonomous-phase-15` (from `main` `4ec2cfd`)
+Branch: `feature/autonomous-phase-15` (merged with `main` `2698de6`, which includes merged PR #2 / Phase 14.5 multi-warehouse inventory)
 
 ## Commands Run and Results
 
@@ -13,7 +13,8 @@ Branch: `feature/autonomous-phase-15` (from `main` `4ec2cfd`)
 | KB + search tests | `node --test tests/kb.test.js` | 5/5 pass |
 | Production/health tests | `node --test tests/production.test.js` | 3/3 pass |
 | Tenant isolation tests | `node --test tests/tenant_isolation.test.js` | 9/9 pass |
-| Full suite | `node --test tests/*.test.js` | **72/72 pass** |
+| Phase 14.5 warehouse tests | `node --test tests/phase14_5.test.js` | 10/10 pass |
+| Full suite | `node --test tests/*.test.js` | **82/82 pass** |
 | Migration status | `node -e "import('./server/db.js').then(m => console.log(m.migrationStatus()))"` | latest = 15; idempotent re-run applies 0 |
 
 ### Date-Sensitive FUP Test — Fixed
@@ -23,7 +24,7 @@ previously failed near month start because seeded RADIUS sessions could all land
 month, leaving the current billing period with zero usage and no quota alerts. This was reproduced
 on unmodified `main`. Fixed in `server/seed.js` by clamping demo session start times into the
 current billing month; the test was not weakened or deleted and now passes, bringing the full
-suite to 72/72.
+suite to 82/82 after merging main/Phase 14.5.
 
 ## Delivered on This Branch
 
@@ -79,6 +80,14 @@ suite to 72/72.
      `docs/PRODUCTION_READINESS_REPORT.md`, README accuracy update, `.env.example` AI vars,
      `docs/DEPLOYMENT.md` AI env vars.
 
+7. **Main / Phase 14.5 integration**
+   - Merged `origin/main` (`2698de6`, PR #2) into this branch and resolved conflicts preserving both
+     feature sets: API routers/mounts, migrations v1–v15 in order, warehouse + AI/KB/sidebar nav,
+     README docs, and legacy `/api/inventory` compatibility ledger.
+   - Wired the 12 warehouse pages into `client/src/App.tsx` routing.
+   - Updated `tests/phase14_5.test.js` migration assertion from a hard-coded v11 to
+     `current_version === latest_version` (now v15).
+
 ## Explicit Non-Claims / Limitations
 
 - No browser screenshots or visual regression: no headless browser attached in this environment.
@@ -88,8 +97,10 @@ suite to 72/72.
   code-complete against documented protocols but need real credentials/equipment for live
   verification. TR-069 provisioning stores a profile and marks status; it does not perform an ACS
   push.
-- Multi-warehouse inventory (Phase 14.5) remains on open PR #2 and was intentionally not merged or
-  duplicated on this branch.
+- Multi-warehouse inventory (Phase 14.5) was merged into `main` via PR #2 (`2698de6`) and integrated
+  into this branch; all 10 Phase 14.5 tests pass alongside the Phase 15 suites. Its 12 warehouse UI
+  pages were also wired into the client router during merge conflict resolution (the merged `main`
+  imported them but omitted their route cases).
 - Cross-tenant globally unique columns (`plans.code`, `account_no`, usernames) remain global unique;
   creating a conflicting value returns 409. Converting to per-tenant uniqueness needs a future
   table-rebuild migration.
@@ -99,4 +110,4 @@ suite to 72/72.
 
 - `server/seed.js`: demo RADIUS session timestamps are clamped to the current billing month so
   FUP/quota evaluation always has current-period usage regardless of calendar date. Full suite now
-  passes 72/72.
+  passes 82/82 after the Phase 14.5 merge.

@@ -1,7 +1,8 @@
 import React, { useState, useRef } from 'react';
 import {
-  Activity, BarChart3, Bell, BookOpen, Bot, Boxes, CreditCard, FileText, Gauge, LayoutDashboard, LogOut, Megaphone,
-  Menu, Moon, Network, Radio, Search, Settings, ShieldCheck, ShieldAlert, Sun, Ticket, Users, Wifi, X, Zap,
+  Activity, ArrowRightLeft, BarChart3, Bell, BellRing, BookOpen, Bot, Boxes, Building2, CreditCard, FileText,
+  Gauge, LayoutDashboard, LogOut, Megaphone, Menu, Moon, Network, PackageCheck, Radio, RotateCcw, Search,
+  Settings, ShieldCheck, ShieldAlert, ShoppingCart, Sun, Ticket, Truck, Users, Wifi, Wrench, X, Zap,
 } from 'lucide-react';
 import type { User } from '../types';
 import { api } from '../api';
@@ -36,6 +37,20 @@ const NAV = [
   ]},
   { section: 'Administration', items: [
     { id: 'settings', label: 'Settings & Staff', icon: Settings },
+  ]},
+  { section: 'Warehouse', items: [
+    { id: 'warehouse-dashboard', label: 'Inventory Dashboard', icon: LayoutDashboard },
+    { id: 'warehouses', label: 'Warehouses', icon: Building2 },
+    { id: 'warehouse-stock', label: 'Warehouse Stock', icon: Boxes },
+    { id: 'inventory-catalog', label: 'Inventory Catalog', icon: Boxes },
+    { id: 'stock-transfers', label: 'Stock Transfers', icon: ArrowRightLeft },
+    { id: 'suppliers', label: 'Suppliers', icon: Truck },
+    { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingCart },
+    { id: 'goods-received', label: 'Goods Received', icon: PackageCheck },
+    { id: 'supplier-payments', label: 'Supplier Payments', icon: CreditCard },
+    { id: 'purchase-returns', label: 'Purchase Returns', icon: RotateCcw },
+    { id: 'equipment-assignments', label: 'Equipment Assignments', icon: Wrench },
+    { id: 'inventory-alerts', label: 'Alerts & Reports', icon: BellRing },
   ]},
   { section: 'Enterprise', items: [
     { id: 'mikrotik', label: 'MikroTik Automation', icon: Network },
@@ -82,6 +97,18 @@ export const PAGE_TITLES: Record<string, { title: string; sub: string }> = {
   ops: { title: 'Ops & Integrations', sub: 'DNS/DHCP, shaping, TR-069, API plans, email-to-ticket, chatbot' },
   ai: { title: 'AI Intelligence', sub: 'Eight operational agents, forecasting, budgets and audit history' },
   kb: { title: 'Knowledge Base', sub: 'SOPs, troubleshooting guides and customer-facing help articles' },
+  'warehouse-dashboard': { title: 'Inventory Dashboard', sub: 'Multi-warehouse valuation, stock health and activity' },
+  warehouses: { title: 'Warehouses', sub: 'Branches, stock locations, managers and staff access' },
+  'warehouse-stock': { title: 'Warehouse Stock', sub: 'Live per-warehouse quantities, receiving, issuing and adjustments' },
+  'inventory-catalog': { title: 'Inventory Catalog', sub: 'Items, categories, serialization and reorder thresholds' },
+  'stock-transfers': { title: 'Stock Transfers', sub: 'Inter-warehouse transfers with approvals and partial receiving' },
+  suppliers: { title: 'Suppliers', sub: 'Vendor directory, terms and payables' },
+  'purchase-orders': { title: 'Purchase Orders', sub: 'Procurement workflow and goods receiving' },
+  'goods-received': { title: 'Goods Received', sub: 'GRNs, serials, batches and warranty records' },
+  'supplier-payments': { title: 'Supplier Payments', sub: 'Outgoing payments and PO allocations' },
+  'purchase-returns': { title: 'Purchase Returns', sub: 'Returns to suppliers and stock deductions' },
+  'equipment-assignments': { title: 'Equipment Assignments', sub: 'CPE assigned to subscribers, returns and replacements' },
+  'inventory-alerts': { title: 'Inventory Alerts & Reports', sub: 'Stock alerts, valuation reports and serial registry' },
 };
 
 export function Layout({ user, route, navigate, onLogout, children }: {

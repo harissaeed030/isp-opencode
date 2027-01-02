@@ -31,6 +31,18 @@ import SLA from './pages/SLA';
 import Ops from './pages/Ops';
 import AI from './pages/AI';
 import KnowledgeBase from './pages/KnowledgeBase';
+import WarehouseDashboard from './pages/warehouse/WarehouseDashboard';
+import Warehouses from './pages/warehouse/Warehouses';
+import WarehouseStock from './pages/warehouse/WarehouseStock';
+import WarehouseItems from './pages/warehouse/WarehouseItems';
+import StockTransfers from './pages/warehouse/StockTransfers';
+import Suppliers from './pages/warehouse/Suppliers';
+import PurchaseOrders from './pages/warehouse/PurchaseOrders';
+import GoodsReceived from './pages/warehouse/GoodsReceived';
+import SupplierPayments from './pages/warehouse/SupplierPayments';
+import PurchaseReturns from './pages/warehouse/PurchaseReturns';
+import EquipmentAssignments from './pages/warehouse/EquipmentAssignments';
+import InventoryAlerts from './pages/warehouse/InventoryAlerts';
 
 function parseHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -109,6 +121,18 @@ export default function App() {
     case 'ops': return <Ops />;
       case 'ai': return <AI />;
       case 'kb': return <KnowledgeBase />;
+      case 'warehouse-dashboard': return <WarehouseDashboard navigate={navigate} />;
+      case 'warehouses': return <Warehouses />;
+      case 'warehouse-stock': return <WarehouseStock />;
+      case 'inventory-catalog': return <WarehouseItems />;
+      case 'stock-transfers': return <StockTransfers />;
+      case 'suppliers': return <Suppliers />;
+      case 'purchase-orders': return <PurchaseOrders />;
+      case 'goods-received': return <GoodsReceived />;
+      case 'supplier-payments': return <SupplierPayments />;
+      case 'purchase-returns': return <PurchaseReturns />;
+      case 'equipment-assignments': return <EquipmentAssignments />;
+      case 'inventory-alerts': return <InventoryAlerts />;
       case 'settings': return <Settings user={user} />;
       default: return <Dashboard navigate={navigate} />;
     }

@@ -1,14 +1,15 @@
 # Production Readiness Report
 
 Date: 2026-01-02
-Scope: branch `feature/autonomous-phase-15` (platform `main` + tenant isolation + production
-readiness + AI/KB/search). Multi-warehouse Phase 14.5 is tracked separately on open PR #2.
+Scope: branch `feature/autonomous-phase-15` merged with `main` `2698de6` (platform + Phase 14.5
+multi-warehouse inventory via PR #2 + tenant isolation + production readiness + AI/KB/search).
 
 ## Overall Verdict
 
 **Ready for staging / controlled pilot; not declared fully production-live.**
 
-The application builds, typechecks, and passes 72/72 automated tests. Core security controls
+The application builds, typechecks, and passes 82/82 automated tests (including 10 Phase 14.5
+warehouse tests). Core security controls
 (tenant isolation, secret handling, RBAC, health probes, structured logging, backups) are in place.
 Live external integrations and deployment actions remain dependent on credentials, infrastructure,
 and explicit human approval.
@@ -18,7 +19,7 @@ and explicit human approval.
 | Area | Status | Notes |
 | --- | --- | --- |
 | Build & typecheck | Pass | `tsc -p client/tsconfig.json --noEmit`, `pnpm build` |
-| Automated tests | 72/72 pass | Includes date-robust seed fix for FUP test |
+| Automated tests | 82/82 pass | Includes Phase 14.5 warehouse suite and date-robust FUP seed fix |
 | Database migrations | Pass | Idempotent v1–v15; re-run applies 0; backward-compatible additive migrations |
 | Tenant isolation | Pass | Dedicated 9-test suite across legacy + new modules |
 | Secret management | Pass | Settings API masks/never returns secrets; env-only provider/payment/comms keys; logger redaction |

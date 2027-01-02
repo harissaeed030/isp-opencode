@@ -106,6 +106,27 @@ Branch: `enterprise-upgrade` (based on `main` @ `154785e`). No merge or deployme
 - Tests added for each feature (mocked where external deps required)
 - TypeScript clean, build clean, all 42+ tests pass
 
+## Phase 14.5 — Enterprise Multi-Warehouse Inventory Management (Implemented)
+
+Feature branch: `feature/phase-14.5-multi-warehouse-inventory` (based on `main` @ `4ec2cfd`).
+
+- **Warehouses**: multiple per tenant, types, CRUD/deactivation, managers/staff (`warehouse_users`), default-warehouse invariant, per-warehouse valuation and access scoping.
+- **Stock ledger**: per-warehouse `inventory_stock` buckets (on-hand, reserved, damaged, defective, in-transit) with weighted average cost; append-only `inventory_movements` written inside `BEGIN IMMEDIATE` transactions; negative stock and overselling prevented.
+- **Serial registry**: tenant-wide unique serials, batches, warranty expiry, statuses and assignment history.
+- **Transfers**: source/destination warehouses, approval, partial dispatch, partial receive with transit damage, cancellation and serial movement.
+- **Procurement**: suppliers, purchase orders (draft → approved → partially_received/received/cancelled), GRNs with atomic stock/serial posting and rollback, supplier payments with PO balance enforcement, purchase returns.
+- **Equipment assignments**: assign serialized CPE to subscribers, return with condition (`good`/`damaged`/`defective`/`lost`), replacement with linked history.
+- **Alerts & reporting**: low/out-of-stock, overdue purchase-order and warranty alerts; notification via existing communications templates (`inventory_alert`); dashboard, valuation, movement summary, low-stock reports and CSV exports.
+- **Compatibility**: `/api/inventory/*` preserved with existing response shapes and mirrored into the new ledger; migration v11 backfills default warehouses, stock rows and serials without touching production data.
+- **Frontend**: 12 pages under the Warehouse navigation group (dashboard, warehouses, stock, catalog, transfers, suppliers, purchase orders, goods received, supplier payments, purchase returns, assignments, alerts/reports/serials).
+- **Docs**: `docs/INVENTORY_MANAGEMENT.md` covers architecture, roles, API, migration and limitations.
+
+### Phase 14.5 acceptance criteria
+- Backend APIs, migration, RBAC/tenant/warehouse scoping and audit logging implemented.
+- `tests/phase14_5.test.js` covers migration, CRUD/RBAC, tenant isolation/IDOR, stock/concurrency/negative stock/duplicates, transfers, procurement/GRN, assignments, alerts/reports/exports and legacy compatibility.
+- `tsc --noEmit` and `pnpm build` clean.
+- Existing tests remain green except the pre-existing date-sensitive FUP quota seed flake in `tests/features3.test.js` (reproduced on unmodified `main`).
+
 ## Known limitations (external dependencies)
 - Live RouterOS/OLT hardware, JazzCash/Easypaisa merchant accounts, WhatsApp Business/SMTP credentials are not available in this environment; adapters are verified against real protocol encoders and mocked/network-loopback endpoints, and must be validated against vendor devices/merchant sandbox before production use.
 - Outbound ICMP may be restricted in unprivileged containers; monitor probes use TCP/HTTP by default with optional ICMP where permitted.

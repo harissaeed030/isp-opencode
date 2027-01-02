@@ -621,6 +621,375 @@ const MIGRATIONS = [
     },
   },
   {
+    version: 11,
+    name: 'multi_warehouse_inventory',
+    up() {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS warehouses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          code TEXT NOT NULL,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL DEFAULT 'main',
+          address TEXT NOT NULL DEFAULT '',
+          city TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          is_default INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_tenant_code ON warehouses(tenant_id, code);
+        CREATE INDEX IF NOT EXISTS idx_warehouses_tenant ON warehouses(tenant_id, active);
+
+        CREATE TABLE IF NOT EXISTS warehouse_users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          role TEXT NOT NULL DEFAULT 'staff',
+          created_at TEXT NOT NULL,
+          UNIQUE(warehouse_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_warehouse_users_user ON warehouse_users(tenant_id, user_id);
+
+        CREATE TABLE IF NOT EXISTS inventory_categories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          code TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS inventory_stock (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+          quantity INTEGER NOT NULL DEFAULT 0,
+          reserved_qty INTEGER NOT NULL DEFAULT 0,
+          damaged_qty INTEGER NOT NULL DEFAULT 0,
+          defective_qty INTEGER NOT NULL DEFAULT 0,
+          in_transit_qty INTEGER NOT NULL DEFAULT 0,
+          avg_cost_cents INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          UNIQUE(warehouse_id, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_stock_tenant_item ON inventory_stock(tenant_id, item_id);
+        CREATE INDEX IF NOT EXISTS idx_inventory_stock_item ON inventory_stock(item_id);
+
+        CREATE TABLE IF NOT EXISTS inventory_serials (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          serial_number TEXT NOT NULL,
+          mac_address TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'available',
+          batch_no TEXT NOT NULL DEFAULT '',
+          purchase_cost_cents INTEGER NOT NULL DEFAULT 0,
+          warranty_expires_at TEXT,
+          assignment_id INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, serial_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_serials_item ON inventory_serials(item_id, warehouse_id, status);
+        CREATE INDEX IF NOT EXISTS idx_inventory_serials_mac ON inventory_serials(tenant_id, mac_address);
+
+        CREATE TABLE IF NOT EXISTS inventory_movements (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
+          serial_id INTEGER REFERENCES inventory_serials(id) ON DELETE SET NULL,
+          movement_type TEXT NOT NULL,
+          quantity_change INTEGER NOT NULL DEFAULT 0,
+          quantity_after INTEGER NOT NULL DEFAULT 0,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          reference_type TEXT NOT NULL DEFAULT '',
+          reference_id TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_movements_tenant_time ON inventory_movements(tenant_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_movements_item ON inventory_movements(item_id, warehouse_id);
+
+        CREATE TABLE IF NOT EXISTS stock_transfers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          transfer_number TEXT NOT NULL,
+          from_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          to_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          notes TEXT NOT NULL DEFAULT '',
+          requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          dispatched_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          received_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          cancelled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          requested_at TEXT NOT NULL,
+          approved_at TEXT,
+          dispatched_at TEXT,
+          received_at TEXT,
+          cancelled_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, transfer_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_transfers_tenant_status ON stock_transfers(tenant_id, status);
+
+        CREATE TABLE IF NOT EXISTS stock_transfer_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          transfer_id INTEGER NOT NULL REFERENCES stock_transfers(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          dispatched_qty INTEGER NOT NULL DEFAULT 0,
+          received_qty INTEGER NOT NULL DEFAULT 0,
+          damaged_qty INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          UNIQUE(transfer_id, item_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS suppliers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          code TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          contact_person TEXT NOT NULL DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          tax_id TEXT NOT NULL DEFAULT '',
+          payment_terms_days INTEGER NOT NULL DEFAULT 30,
+          active INTEGER NOT NULL DEFAULT 1,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_suppliers_tenant ON suppliers(tenant_id, active);
+
+        CREATE TABLE IF NOT EXISTS purchase_orders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          po_number TEXT NOT NULL,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          status TEXT NOT NULL DEFAULT 'draft',
+          subtotal_cents INTEGER NOT NULL DEFAULT 0,
+          tax_cents INTEGER NOT NULL DEFAULT 0,
+          total_cents INTEGER NOT NULL DEFAULT 0,
+          paid_cents INTEGER NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'USD',
+          expected_at TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          approved_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, po_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_po_tenant_status ON purchase_orders(tenant_id, status);
+
+        CREATE TABLE IF NOT EXISTS purchase_order_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          purchase_order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          received_qty INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS goods_received_notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          grn_number TEXT NOT NULL,
+          purchase_order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE RESTRICT,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          invoice_number TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          received_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          received_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, grn_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS grn_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          grn_id INTEGER NOT NULL REFERENCES goods_received_notes(id) ON DELETE CASCADE,
+          po_item_id INTEGER REFERENCES purchase_order_items(id) ON DELETE SET NULL,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+          batch_no TEXT NOT NULL DEFAULT '',
+          warranty_expires_at TEXT,
+          serial_numbers_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS supplier_payments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+          purchase_order_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+          amount_cents INTEGER NOT NULL,
+          method TEXT NOT NULL DEFAULT 'bank_transfer',
+          reference_no TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          paid_at TEXT NOT NULL,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier ON supplier_payments(tenant_id, supplier_id);
+
+        CREATE TABLE IF NOT EXISTS purchase_returns (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          return_number TEXT NOT NULL,
+          supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+          purchase_order_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+          warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+          reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          total_cents INTEGER NOT NULL DEFAULT 0,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          completed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, return_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS purchase_return_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          purchase_return_id INTEGER NOT NULL REFERENCES purchase_returns(id) ON DELETE CASCADE,
+          item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+          quantity INTEGER NOT NULL,
+          unit_cost_cents INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS inventory_alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE SET NULL,
+          item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
+          serial_id INTEGER REFERENCES inventory_serials(id) ON DELETE SET NULL,
+          alert_type TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'warning',
+          message TEXT NOT NULL DEFAULT '',
+          data_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'open',
+          acknowledged_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          acknowledged_at TEXT,
+          resolved_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_inventory_alerts_tenant ON inventory_alerts(tenant_id, status, alert_type);
+      `);
+
+      // Extend legacy catalog / assignment tables in a backward-compatible way
+      addColumn('inventory_items', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn('inventory_items', 'category_id', 'INTEGER');
+      addColumn('inventory_items', 'barcode', "TEXT NOT NULL DEFAULT ''");
+      addColumn('inventory_items', 'unit', "TEXT NOT NULL DEFAULT 'pcs'");
+      addColumn('inventory_items', 'is_serialized', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'warranty_months', 'INTEGER NOT NULL DEFAULT 12');
+      addColumn('inventory_items', 'default_warehouse_id', 'INTEGER');
+      addColumn('inventory_items', 'cost_cents', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'reorder_qty', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('inventory_items', 'active', 'INTEGER NOT NULL DEFAULT 1');
+
+      addColumn('asset_assignments', 'tenant_id', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn('asset_assignments', 'warehouse_id', 'INTEGER');
+      addColumn('asset_assignments', 'serial_id', 'INTEGER');
+      addColumn('asset_assignments', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+      addColumn('asset_assignments', 'ownership', "TEXT NOT NULL DEFAULT 'isp'");
+      addColumn('asset_assignments', 'installed_by', 'INTEGER');
+      addColumn('asset_assignments', 'replaced_by', 'INTEGER');
+      addColumn('asset_assignments', 'return_condition', "TEXT NOT NULL DEFAULT 'good'");
+      addColumn('inventory_serials', 'transfer_id', 'INTEGER');
+
+      const ts = now();
+      const tenants = db.prepare('SELECT id FROM tenants ORDER BY id').all();
+      const defaultCats = ['ONT', 'Router', 'Switch', 'SFP', 'Cable', 'Adapter', 'SIM', 'Other'];
+      for (const t of tenants) {
+        let wh = db.prepare('SELECT * FROM warehouses WHERE tenant_id = ? AND is_default = 1').get(t.id);
+        if (!wh) {
+          const hasMain = db.prepare("SELECT * FROM warehouses WHERE tenant_id = ? AND code = 'MAIN'").get(t.id);
+          if (hasMain) {
+            wh = hasMain;
+            db.prepare('UPDATE warehouses SET is_default = 1 WHERE id = ?').run(wh.id);
+          } else {
+            const r = db.prepare(`INSERT INTO warehouses
+              (tenant_id, code, name, type, is_default, active, created_at, updated_at)
+              VALUES (?, 'MAIN', 'Main Warehouse', 'main', 1, 1, ?, ?)`).run(t.id, ts, ts);
+            wh = db.prepare('SELECT * FROM warehouses WHERE id = ?').get(Number(r.lastInsertRowid));
+          }
+        }
+        const catStmt = db.prepare(`INSERT OR IGNORE INTO inventory_categories (tenant_id, name, code, description, active, created_at)
+          VALUES (?, ?, ?, '', 1, ?)`);
+        for (const c of defaultCats) catStmt.run(t.id, c, c.toUpperCase(), ts);
+
+        // Backfill existing catalog items into the default warehouse stock ledger
+        const items = db.prepare('SELECT * FROM inventory_items WHERE tenant_id = ?').all(t.id);
+        for (const it of items) {
+          db.prepare('UPDATE inventory_items SET default_warehouse_id = ? WHERE id = ?').run(wh.id, it.id);
+          db.prepare(`INSERT OR IGNORE INTO inventory_stock
+            (tenant_id, warehouse_id, item_id, quantity, reserved_qty, damaged_qty, defective_qty, in_transit_qty, avg_cost_cents, updated_at)
+            VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?, ?)`).run(t.id, wh.id, it.id, it.stock_qty, it.cost_cents || it.unit_price_cents || 0, ts);
+        }
+      }
+
+      // Backfill legacy asset assignments into tenant-scoped equipment history + serial registry
+      const legacyAssets = db.prepare('SELECT a.*, i.tenant_id AS item_tenant, i.default_warehouse_id AS item_wh FROM asset_assignments a JOIN inventory_items i ON i.id = a.item_id').all();
+      for (const a of legacyAssets) {
+        const tenantId = a.item_tenant || 1;
+        const whId = a.item_wh || (db.prepare('SELECT id FROM warehouses WHERE tenant_id = ? AND is_default = 1').get(tenantId)?.id || null);
+        db.prepare('UPDATE asset_assignments SET tenant_id = ?, warehouse_id = COALESCE(warehouse_id, ?) WHERE id = ?').run(tenantId, whId, a.id);
+        if (a.serial_number) {
+          const status = a.status === 'assigned' ? 'assigned' : 'returned';
+          db.prepare(`INSERT OR IGNORE INTO inventory_serials
+            (tenant_id, item_id, warehouse_id, serial_number, mac_address, status, assignment_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`).run(tenantId, a.item_id, whId, a.serial_number, status, a.id, a.assigned_at || ts, ts);
+        }
+      }
+
+      // Alert delivery template (reuses existing communications / email infrastructure)
+      const hasTplTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='communication_templates'").get();
+      if (hasTplTable) {
+        db.prepare(`INSERT OR IGNORE INTO communication_templates (key, channel, subject, body, enabled, updated_at)
+          VALUES ('inventory_alert', 'email', 'Inventory alert: {{alert_type}}',
+            'Hello {{name}}, {{message}}. Warehouse: {{warehouse}}. Severity: {{severity}}. Please review the inventory dashboard.', 1, ?)`).run(ts);
+      }
+
+      // Seed warehouse-scoped permissions for documentation/forward compatibility
+      const hasPermTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='permissions'").get();
+      if (hasPermTable) {
+        const insPerm = db.prepare('INSERT OR IGNORE INTO permissions (role, permission) VALUES (?, ?)');
+        for (const [role, list] of Object.entries({
+          admin: ['inventory.read', 'inventory.write', 'inventory.manage'],
+          super_admin: ['inventory.read', 'inventory.write', 'inventory.manage'],
+          technician: ['inventory.read', 'inventory.write'],
+          support: ['inventory.read', 'inventory.write'],
+          billing: ['inventory.read'],
+        })) for (const p of list) insPerm.run(role, p);
+      }
+    },
+  },
+  {
     version: 12,
     name: 'tenant_isolation_hardening',
     up() {
