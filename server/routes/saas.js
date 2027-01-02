@@ -4,6 +4,7 @@ import { publicUser } from '../auth.js';
 import { asyncHandler, fail, requireFields, strVal, intVal, enumVal, boolVal } from '../lib/http.js';
 import { requirePermission } from '../services/security.js';
 import { getTenant, tenantBranding, tenantWhere } from '../services/tenancy.js';
+import { ensureDefaultWarehouse } from '../services/warehouse.js';
 
 export const saasRouter = Router();
 saasRouter.use(requirePermission('saas.read'));
@@ -109,8 +110,10 @@ saasRouter.post('/tenants', asyncHandler((req, res) => {
       strVal(req.body.brand_name, 'brand_name', { max: 120 }) || strVal(req.body.name, 'name', { max: 120 }),
       strVal(req.body.brand_color, 'brand_color', { max: 20 }) || '#2563eb',
       strVal(req.body.ip_allowlist, 'ip_allowlist', { max: 500 }), now(), now());
-  audit(req.user.id, 'saas.tenant_create', 'tenant', Number(r.lastInsertRowid), { slug, planCode }, req.ip);
-  res.status(201).json({ tenant: publicTenant(getTenant(Number(r.lastInsertRowid))) });
+  const tenantId = Number(r.lastInsertRowid);
+  ensureDefaultWarehouse(tenantId);
+  audit(req.user.id, 'saas.tenant_create', 'tenant', tenantId, { slug, planCode }, req.ip);
+  res.status(201).json({ tenant: publicTenant(getTenant(tenantId)) });
 }));
 
 saasRouter.put('/tenants/:id', asyncHandler((req, res) => {

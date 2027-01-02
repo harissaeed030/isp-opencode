@@ -38,7 +38,7 @@ Additional demo accounts:
 
 ```bash
 corepack pnpm dev       # runs API + Vite dev server (http://localhost:5173, proxies /api)
-corepack pnpm test      # 46 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT)
+corepack pnpm test      # 56 integration tests (API, RBAC, billing, portal, inventory, vouchers, FUP, IPAM, broadcasts, RADIUS, migrations, multi-tenant, gateways, 2FA, security, finance, monitoring, MikroTik, OLT)
 corepack pnpm radius:test  # live UDP RADIUS Access/Accounting protocol test (server must be running)
 corepack pnpm seed      # seed demo data (use --force to overwrite existing data)
 ```
@@ -109,10 +109,20 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 - Overview, invoices with printable statements, online payment submission, payment history, connection/session usage, support ticket creation + threaded replies, network notices, and in-app notifications.
 - Toggle portal availability and online payments under **Settings → Portal & Automation**.
 
-### 8. CPE Inventory & Asset Assignment
+### 8. CPE Inventory & Asset Assignment (legacy API preserved)
 - Stock catalog for ONTs, routers, switches, cables, adapters and SIMs with SKU, manufacturer/model, unit price, reorder thresholds, warehouse location and CSV export.
 - Assign equipment with a unique serial number to a subscriber (decrements stock), return assets (restores stock), and view assigned CPE on the subscriber detail page.
 - Low-stock summary KPIs and alerts.
+- Legacy endpoints now delegate to the Phase 14.5 multi-warehouse stock ledger, so existing data and integrations stay consistent.
+
+### 8a. Enterprise Multi-Warehouse Inventory Management (Phase 14.5)
+- Multiple warehouses per tenant with types, managers, staff access and per-warehouse valuation.
+- Per-warehouse stock with on-hand/reserved/damaged/defective/in-transit buckets, weighted average cost and an immutable movement ledger.
+- Serialized item registry with tenant-wide uniqueness, warranty tracking, subscriber assignment, condition-aware returns and replacements.
+- Stock transfers with approval, partial dispatch, partial receiving, transit damage and cancellation.
+- Suppliers, purchase orders, goods received notes (GRN), supplier payments and purchase returns.
+- Low-stock, out-of-stock, overdue-PO and warranty alerts integrated with the existing notification pipeline; inventory dashboard and CSV reports.
+- Twelve pages under the **Warehouse** sidebar group. See [docs/INVENTORY_MANAGEMENT.md](docs/INVENTORY_MANAGEMENT.md).
 
 ### 9. Network Status & Maintenance
 - Publish scheduled maintenance, outages, incidents and upgrades with severity, affected NAS/city, start/end times and status.
@@ -224,7 +234,7 @@ Real UDP RFC 2865 / 2864 / 3576 server implemented in `server/services/radius.js
 
 ### 27. Advanced Feature Roadmap (Phase 14+)
 - AI/ML anomaly detection (shipped), TR-069 auto-provisioning, mobile app API (shipped), SLA management (shipped).
-- Multi-warehouse inventory, DNS/DHCP management, bandwidth shaping, email-to-ticket, WhatsApp chatbot, API rate plans.
+- Multi-warehouse inventory (shipped in Phase 14.5), DNS/DHCP management, bandwidth shaping, email-to-ticket, WhatsApp chatbot, API rate plans.
 
 ---
 
@@ -244,7 +254,13 @@ All endpoints are under `/api`. `/api/health`, `/api/auth/login`, `/api/portal/l
 | Reports | `GET /reports/revenue`, `GET /reports/subscribers`, `GET /reports/bandwidth?days=14`, `GET /reports/export/:type` |
 | Customer Portal | `POST /portal/login`, `GET /portal/me`, `GET /portal/invoices`, `GET /portal/invoices/:id`, `GET/POST /portal/payments`, `GET /portal/sessions`, `GET /portal/quota`, `GET/POST /portal/tickets`, `GET /portal/tickets/:id`, `POST /portal/tickets/:id/comments`, `GET /portal/notifications`, `GET /portal/status` |
 | Public Status | `GET /public/status` |
-| Inventory | `GET /inventory/summary`, `GET/POST /inventory/items`, `PUT/DELETE /inventory/items/:id`, `GET/POST /inventory/assignments`, `POST /inventory/assignments/:id/return`, `GET /inventory/export.csv` |
+| Inventory (legacy) | `GET /inventory/summary`, `GET/POST /inventory/items`, `PUT/DELETE /inventory/items/:id`, `GET/POST /inventory/assignments`, `POST /inventory/assignments/:id/return`, `GET /inventory/export.csv` |
+| Warehouses | `GET/POST /warehouse/warehouses`, `GET/PUT/DELETE /warehouse/warehouses/:id`, `GET/POST/DELETE /warehouse/warehouses/:id/users(/:userId)`, `GET /warehouse/warehouses/:id/valuation`, `GET/POST /warehouse/categories`, `PUT/DELETE /warehouse/categories/:id` |
+| Warehouse Catalog | `GET/POST /warehouse/items`, `GET/PUT/DELETE /warehouse/items/:id` |
+| Warehouse Stock | `GET /warehouse/stock`, `/stock/low-stock`, `/stock/export.csv`, `POST /warehouse/stock/{receive,issue,adjust,damage}`, `GET /warehouse/movements`, `/movements/export.csv`, `GET /warehouse/serials`, `/serials/:id` |
+| Transfers & Equipment | `GET/POST /warehouse/transfers`, `GET /warehouse/transfers/:id`, `POST /warehouse/transfers/:id/{approve,dispatch,receive,cancel}`, `GET/POST /warehouse/assignments`, `GET /warehouse/assignments/:id`, `POST /warehouse/assignments/:id/{return,replace}` |
+| Procurement | `GET/POST /warehouse/suppliers`, `GET/PUT/DELETE /warehouse/suppliers/:id`, `GET/POST /warehouse/purchase-orders`, `GET/PUT /warehouse/purchase-orders/:id`, `POST /warehouse/purchase-orders/:id/{approve,cancel,grn}`, `GET /warehouse/goods-received`, `GET /warehouse/goods-received/:id`, `GET/POST /warehouse/supplier-payments`, `GET/POST /warehouse/purchase-returns`, `GET /warehouse/purchase-returns/:id`, `POST /warehouse/purchase-returns/:id/{complete,cancel}` |
+| Inventory Alerts & Reports | `GET/POST /warehouse/alerts`, `POST /warehouse/alerts/{evaluate,:id/acknowledge,:id/resolve}`, `GET /warehouse/dashboard`, `GET /warehouse/reports/{valuation,movement-summary,low-stock}` |
 | Collections | `GET /notifications`, `POST /dunning/run` (`{ dry_run: true }` for preview) |
 | Vouchers | `GET /vouchers`, `POST /vouchers/generate`, `POST /vouchers/:id/revoke`, `DELETE /vouchers/:id`, `GET /vouchers/export.csv` |
 | Quotas / FUP | `GET /quotas`, `GET /quotas/export.csv`, `POST /quotas/evaluate`, `PUT/DELETE /quotas/override/:subscriber_id` |
@@ -282,7 +298,7 @@ isp-suite/
 │                           Tickets, Reports, Settings, Portal, Inventory, Events,
 │                           Notifications, Vouchers, Quotas, IPAM, Announcements,
 │                           MikroTik, OLT, NetworkMonitor, EnterpriseBilling, Security,
-│                           Anomaly, SLA
+│                           Anomaly, SLA, Ops, warehouse/* (12 inventory pages)
 ├── server/
 │   ├── index.js            app factory, static dist serving, startup/shutdown
 │   ├── db.js               SQLite schema, settings, audit, scrypt hashing
@@ -291,21 +307,24 @@ isp-suite/
 │   ├── lib/http.js         validation, pagination, CSV, async error wrapper
 │   ├── lib/pdf.js          dependency-free PDF report generator
 │   ├── lib/xlsx.js         dependency-free XLSX (OOXML) report generator
-│   ├── migrations.js       idempotent versioned schema migrations (v1–v9)
+│   ├── migrations.js       idempotent versioned schema migrations (v1–v11)
 │   ├── services/           billing.js, radius.js, notifications.js, dunning.js,
 │   │                       quotas.js, ipam.js, routeros.js, mikrotik.js, olt.js,
 │   │                       olt/adapters.js, snmp.js, monitoring.js, finance.js,
 │   │                       crypto.js, security.js, tenancy.js, communications.js,
-│   │                       payments/gateways.js, anomaly.js, sla.js
+│   │                       payments/gateways.js, anomaly.js, sla.js, warehouse.js
 │   └── routes/             auth, dashboard, subscribers, plans, billing, network,
 │                           tickets, reports, settings, portal, inventory, events,
 │                           dunning, vouchers, quotas, ipam, announcements,
 │                           mikrotik, olt, monitoring, finance, payments-gateway,
-│                           communications, saas, security, anomaly, mobile, sla
+│                           communications, saas, security, anomaly, mobile, sla,
+│                           warehouse, warehouse-stock, warehouse-transfers,
+│                           warehouse-procurement
 ├── scripts/                dev.mjs, seed.js, radius-test.js
 ├── tests/                  api.test.js, features.test.js, features3.test.js,
-│                           enterprise.test.js
-├── docs/                   ENTERPRISE_ROADMAP.md, SECURITY_AUDIT_REPORT.md
+│                           enterprise.test.js, phase14_5.test.js
+├── docs/                   ENTERPRISE_ROADMAP.md, SECURITY_AUDIT_REPORT.md,
+│                           INVENTORY_MANAGEMENT.md
 ├── .env.example            enterprise environment variable reference
 └── dist/                   compiled frontend (served by Express)
 ```
